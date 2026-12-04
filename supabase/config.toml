@@ -1,0 +1,4 @@
+# Used only if you deploy with the Supabase CLI. The MCP function checks its own Tapeline keys,
+# so Supabase's JWT check must be off for it.
+[functions.mcp]
+verify_jwt = false
