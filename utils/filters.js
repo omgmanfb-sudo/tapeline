@@ -1,6 +1,6 @@
 // The filters (date range, side, tag and so on) and the list of trades that match them.
 
-import { SAMPLES } from "../app.js";
+import { SAMPLES } from "../data/samples.js";
 import { state } from "../data/state.js";
 import { holdOf, ymd } from "./dates.js";
 

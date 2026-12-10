@@ -7,9 +7,27 @@ import { ls } from "./local-storage.js";
 export const state = {
   // used mostly by utils/money.js
   currency: ls.get("tl-cur", "USD"),
-  // used mostly by app.js
+  // used mostly by data/connection.js
   trades: [],
+  journal: ls.get("tl-journal", {}),
+  suggestions: ls.get("tl-sugg", []),
+  sb: null,
+  uid: null,
+  userEmail: "",
+  chan: null,
+  recovery: false,
+  mode: "connecting",
   hideSamples: ls.get("tl-hide-samples", false),
   // used mostly by utils/filters.js
   moreF: false,
+  // used mostly by app.js
+  detailId: null,
+  chartErr: "",
+  // used mostly by data/ai-coach.js
+  coachMsgs: [],
+  coachBusy: false,
+  coachDraft: "",
+  // used mostly by data/api-tokens.js
+  newToken: null,
+  tokens: null,
 };
