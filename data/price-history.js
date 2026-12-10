@@ -1,8 +1,8 @@
 // Load price history for a trade's chart from Alpha Vantage.
 
-import { render } from "../app.js";
 import { ls } from "./local-storage.js";
 import { state } from "./state.js";
+import { render } from "../router.js";
 import { ymd } from "../utils/dates.js";
 import { $ } from "../utils/dom.js";
 

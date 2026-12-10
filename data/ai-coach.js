@@ -1,9 +1,9 @@
 // Ask the AI coach a question using your own Anthropic key.
 
-import { render } from "../app.js";
 import { toast } from "../components/toast.js";
 import { ls } from "./local-storage.js";
 import { state } from "./state.js";
+import { render } from "../router.js";
 import { holdOf } from "../utils/dates.js";
 import { all, showingSamples } from "../utils/filters.js";
 import { groupBy, stats } from "../utils/stats.js";

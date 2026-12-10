@@ -1,9 +1,9 @@
 // Save and delete trades (in Supabase when signed in, otherwise on this device).
 
-import { render } from "../app.js";
 import { cloud } from "./connection.js";
 import { ls } from "./local-storage.js";
 import { state } from "./state.js";
+import { render } from "../router.js";
 import { pnlOf } from "../utils/trade-math.js";
 
 function localUpsert(c) {

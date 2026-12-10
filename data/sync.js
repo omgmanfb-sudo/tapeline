@@ -1,12 +1,12 @@
 // Load everything from Supabase after you sign in, and listen for changes made on your other devices.
 
-import { render } from "../app.js";
 import { toast } from "../components/toast.js";
 import { setSync, useLocal } from "./connection.js";
 import { putJournal } from "./journal-store.js";
 import { ls } from "./local-storage.js";
 import { state } from "./state.js";
 import { bulkPut } from "./trades-store.js";
+import { render } from "../router.js";
 
 async function selectAll(table, cols) {
   const out = [];

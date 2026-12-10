@@ -20,8 +20,14 @@ export const state = {
   hideSamples: ls.get("tl-hide-samples", false),
   // used mostly by utils/filters.js
   moreF: false,
-  // used mostly by app.js
+  // used mostly by router.js
+  page: 100,
+  calY: null,
+  calM: null,
+  selDay: "",
   detailId: null,
+  jPage: 10,
+  repTab: "overview",
   chartErr: "",
   // used mostly by components/trade-form.js
   editing: null,

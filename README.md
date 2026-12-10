@@ -8,7 +8,14 @@ It's plain HTML and JavaScript with no build step. It's hosted for free on Netli
 
 | Path | What it is |
 |---|---|
-| `index.html`, `app.js` | The app |
+| `index.html` | The page layout and styles |
+| `app.js` | Starts the app and connects clicks, typing and forms to the right screen |
+| `router.js` | Picks which screen to show from the address (`#trades`, `#reports`...) |
+| `pages/` | One file per screen (Dashboard, Trades, Calendar, Journal, Reports, Coach, Import, Settings) |
+| `components/` | Pieces shared by several screens: charts, filter bar, trade form, pop-up messages |
+| `data/` | Saving and loading: Supabase sync, this-device storage, CSV import/export, screenshots |
+| `utils/` | Small helpers: dates, money, trade maths, filters, statistics |
+| `CLAUDE.md` | The rules for keeping the code tidy |
 | `config.js` | Your Supabase project address and public key (fill in once) |
 | `manifest.webmanifest`, `sw.js`, `icons/` | What makes it installable and work offline |
 | `supabase/schema.sql` | Creates the database tables, security rules and screenshot storage |

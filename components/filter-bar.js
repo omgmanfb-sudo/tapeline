@@ -1,7 +1,7 @@
 // The filter bar shown on Dashboard, Trades and Reports, and what happens when you change it.
 
-import { render, renderSoon } from "../app.js";
 import { state } from "../data/state.js";
+import { render, renderSoon } from "../router.js";
 import { esc } from "../utils/dom.js";
 import { F, RANGES, accounts, advCount, all } from "../utils/filters.js";
 import { TYPES } from "../utils/trade-math.js";

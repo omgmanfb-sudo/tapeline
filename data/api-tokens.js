@@ -1,9 +1,9 @@
 // Create, list and revoke the keys that let an AI app read your journal.
 
-import { render } from "../app.js";
 import { toast } from "../components/toast.js";
 import { cloud } from "./connection.js";
 import { state } from "./state.js";
+import { render } from "../router.js";
 
 export async function sha256(s) {
   const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));

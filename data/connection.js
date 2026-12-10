@@ -1,9 +1,9 @@
 // Connect to Supabase (the sync database) or fall back to saving on this device.
 
-import { render } from "../app.js";
 import { ls } from "./local-storage.js";
 import { state } from "./state.js";
 import { startSync } from "./sync.js";
+import { render } from "../router.js";
 import { $ } from "../utils/dom.js";
 
 export const CFG = {

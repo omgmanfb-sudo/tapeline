@@ -1,10 +1,10 @@
 // Save AI suggestions in your inbox and mark them as read or done.
 
-import { render } from "../app.js";
 import { toast } from "../components/toast.js";
 import { cloud } from "./connection.js";
 import { ls } from "./local-storage.js";
 import { state } from "./state.js";
+import { render } from "../router.js";
 import { newId } from "../utils/trade-math.js";
 
 export async function addSuggestion(s) {
