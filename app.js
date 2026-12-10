@@ -1051,103 +1051,126 @@ function reportsView() {
     d.wr = d.n ? (d.w / d.n) * 100 : 0;
   });
   const S = stats(list);
-  if (repTab === "overview") {
-    const months = groupBy(list, (t) => t.date.slice(0, 7)).sort((a, b) => b.k.localeCompare(a.k));
-    months.forEach(
-      (m) =>
-        (m.vol = list.filter((t) => t.date.startsWith(m.k)).reduce((a, t) => a + (+t.qty || 0), 0)),
-    );
-    body =
-      figs([
-        ["Net P&L", money(S.net, 1), S.net],
-        ["Trades", String(S.n)],
-        ["Win rate", Math.round(S.wr * 100) + "%"],
-        ["Average day", money(S.net / days.length, 1), S.net],
-        ["Average daily volume", px(Math.round(days.reduce((a, d) => a + d.vol, 0) / days.length))],
-        ["Profit factor", S.pf === Infinity ? "∞" : S.pf.toFixed(2)],
-      ]) +
-      `<div class="grid2" style="margin-top:0"><div class="card"><h3>Cumulative P&amp;L</h3><div class="fig sm"><svg data-chart="r1"></svg></div></div><div class="card"><h3>Daily P&amp;L</h3><div class="fig sm"><svg data-chart="r2"></svg></div></div>
+  if (repTab === "overview") body = overviewReport(list, days, S, later);
+  if (repTab === "detailed") body = detailedReport(list, days, S, later);
+  if (repTab === "days") body = daysReport(list, days, S, later);
+  if (repTab === "compare") body = compareReport(list, days, S, later);
+  if (repTab === "tags") body = tagsReport(list, days, S, later);
+  if (repTab === "risk") body = riskReport(list, days, S, later);
+  if (repTab === "exits") body = exitsReport(list, days, S, later);
+  setTimeout(() => {
+    later.forEach(([k, f]) => {
+      const el = document.querySelector(`svg[data-chart="${k}"]`);
+      if (el) charts.set(el, f);
+    });
+    mount();
+  });
+  return top + body;
+}
+
+/* Reports, "overview" tab. Returns the HTML and adds any charts to `later`. */
+function overviewReport(list, days, S, later) {
+  let body = "";
+  const months = groupBy(list, (t) => t.date.slice(0, 7)).sort((a, b) => b.k.localeCompare(a.k));
+  months.forEach(
+    (m) =>
+      (m.vol = list.filter((t) => t.date.startsWith(m.k)).reduce((a, t) => a + (+t.qty || 0), 0)),
+  );
+  body =
+    figs([
+      ["Net P&L", money(S.net, 1), S.net],
+      ["Trades", String(S.n)],
+      ["Win rate", Math.round(S.wr * 100) + "%"],
+      ["Average day", money(S.net / days.length, 1), S.net],
+      ["Average daily volume", px(Math.round(days.reduce((a, d) => a + d.vol, 0) / days.length))],
+      ["Profit factor", S.pf === Infinity ? "∞" : S.pf.toFixed(2)],
+    ]) +
+    `<div class="grid2" style="margin-top:0"><div class="card"><h3>Cumulative P&amp;L</h3><div class="fig sm"><svg data-chart="r1"></svg></div></div><div class="card"><h3>Daily P&amp;L</h3><div class="fig sm"><svg data-chart="r2"></svg></div></div>
 <div class="card"><h3>Daily volume</h3><div class="fig sm"><svg data-chart="r3"></svg></div></div><div class="card"><h3>Daily win rate</h3><div class="fig sm"><svg data-chart="r4"></svg></div></div></div>
 <div class="card" style="margin-top:20px"><h3>By month</h3><p class="note" style="margin-top:0">Tap a month to look at just that month.</p><div class="scroll"><table class="stack"><thead><tr><th>Month</th><th class="num">Trades</th><th class="num">Win %</th><th class="num">Volume</th><th class="num">Net</th></tr></thead><tbody>${months.map((m) => `<tr data-month="${m.k}" tabindex="0"><td data-l="Month">${esc(pd(m.k + "-01").toLocaleDateString(undefined, { month: "long", year: "numeric" }))}</td><td data-l="Trades" class="num">${m.n}</td><td data-l="Win %" class="num">${Math.round((m.w / m.n) * 100)}%</td><td data-l="Volume" class="num">${esc(px(m.vol))}</td><td data-l="Net" class="num ${cls(m.net)}">${esc(money(m.net, 1))}</td></tr>`).join("")}</tbody></table></div></div>`;
-    later.push(
-      ["r1", eqChart(list)],
-      ["r2", dayChart(days.slice(-90))],
-      [
-        "r3",
-        vbarChart(
-          days.slice(-90),
-          (d) => d.vol,
-          (v) => px(Math.round(v)),
-          () => "var(--ink)",
-        ),
-      ],
-      [
-        "r4",
-        vbarChart(
-          days.slice(-90),
-          (d) => d.wr,
-          (v) => Math.round(v) + "%",
-          (r, v) => (v >= 50 ? "var(--up)" : "var(--dn)"),
-        ),
-      ],
-    );
-  }
-  if (repTab === "detailed") {
-    const wd = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-    const g = (fn, sort) => groupBy(list, fn).sort(sort || ((a, b) => (a.k < b.k ? -1 : 1)));
-    const byWd = g(
-      (t) => (pd(t.date).getDay() + 6) % 7,
-      (a, b) => a.k - b.k,
-    ).map((r) => ({ ...r, k: wd[r.k] }));
-    const byHr = g(
-      (t) => (t.time ? +t.time.slice(0, 2) : null),
-      (a, b) => a.k - b.k,
-    ).map((r) => ({ ...r, k: pad(r.k) + ":00" }));
-    const byMo = g(
-      (t) => pd(t.date).getMonth(),
-      (a, b) => a.k - b.k,
-    ).map((r) => ({
-      ...r,
-      k: new Date(2000, r.k, 1).toLocaleDateString(undefined, { month: "long" }),
-    }));
-    const hold = buckets(list, holdOf, [
-      ["Under 5 min", 0, 5],
-      ["5 to 15 min", 5, 15],
-      ["15 to 30 min", 15, 30],
-      ["30 to 60 min", 30, 60],
-      ["1 to 2 hours", 60, 120],
-      ["Over 2 hours", 120, 1440],
-      ["Overnight or longer", 1440, Infinity],
-    ]).filter((b) => b.n);
-    const price = buckets(list, (t) => +t.entry, [
-      ["Under 5", 0, 5],
-      ["5 to 10", 5, 10],
-      ["10 to 20", 10, 20],
-      ["20 to 50", 20, 50],
-      ["50 to 100", 50, 100],
-      ["100 to 200", 100, 200],
-      ["200 to 500", 200, 500],
-      ["500 and up", 500, Infinity],
-    ]).filter((b) => b.n);
-    const size = buckets(list, (t) => +t.qty, [
-      ["1 to 9", 0, 10],
-      ["10 to 49", 10, 50],
-      ["50 to 99", 50, 100],
-      ["100 to 499", 100, 500],
-      ["500 to 999", 500, 1000],
-      ["1,000 and up", 1000, Infinity],
-    ]).filter((b) => b.n);
-    const syms = g(
-      (t) => t.symbol,
-      (a, b) => b.n - a.n,
-    ).slice(0, 15);
-    body = `<div class="grid2" style="margin-top:0">${cmpTable(
-      "Long against short",
-      list.filter((t) => t.side !== "Short"),
-      list.filter((t) => t.side === "Short"),
-      "Long",
-      "Short",
-    )}
+  later.push(
+    ["r1", eqChart(list)],
+    ["r2", dayChart(days.slice(-90))],
+    [
+      "r3",
+      vbarChart(
+        days.slice(-90),
+        (d) => d.vol,
+        (v) => px(Math.round(v)),
+        () => "var(--ink)",
+      ),
+    ],
+    [
+      "r4",
+      vbarChart(
+        days.slice(-90),
+        (d) => d.wr,
+        (v) => Math.round(v) + "%",
+        (r, v) => (v >= 50 ? "var(--up)" : "var(--dn)"),
+      ),
+    ],
+  );
+  return body;
+}
+
+/* Reports, "detailed" tab. Returns the HTML and adds any charts to `later`. */
+function detailedReport(list, days, S, later) {
+  let body = "";
+  const wd = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+  const g = (fn, sort) => groupBy(list, fn).sort(sort || ((a, b) => (a.k < b.k ? -1 : 1)));
+  const byWd = g(
+    (t) => (pd(t.date).getDay() + 6) % 7,
+    (a, b) => a.k - b.k,
+  ).map((r) => ({ ...r, k: wd[r.k] }));
+  const byHr = g(
+    (t) => (t.time ? +t.time.slice(0, 2) : null),
+    (a, b) => a.k - b.k,
+  ).map((r) => ({ ...r, k: pad(r.k) + ":00" }));
+  const byMo = g(
+    (t) => pd(t.date).getMonth(),
+    (a, b) => a.k - b.k,
+  ).map((r) => ({
+    ...r,
+    k: new Date(2000, r.k, 1).toLocaleDateString(undefined, { month: "long" }),
+  }));
+  const hold = buckets(list, holdOf, [
+    ["Under 5 min", 0, 5],
+    ["5 to 15 min", 5, 15],
+    ["15 to 30 min", 15, 30],
+    ["30 to 60 min", 30, 60],
+    ["1 to 2 hours", 60, 120],
+    ["Over 2 hours", 120, 1440],
+    ["Overnight or longer", 1440, Infinity],
+  ]).filter((b) => b.n);
+  const price = buckets(list, (t) => +t.entry, [
+    ["Under 5", 0, 5],
+    ["5 to 10", 5, 10],
+    ["10 to 20", 10, 20],
+    ["20 to 50", 20, 50],
+    ["50 to 100", 50, 100],
+    ["100 to 200", 100, 200],
+    ["200 to 500", 200, 500],
+    ["500 and up", 500, Infinity],
+  ]).filter((b) => b.n);
+  const size = buckets(list, (t) => +t.qty, [
+    ["1 to 9", 0, 10],
+    ["10 to 49", 10, 50],
+    ["50 to 99", 50, 100],
+    ["100 to 499", 100, 500],
+    ["500 to 999", 500, 1000],
+    ["1,000 and up", 1000, Infinity],
+  ]).filter((b) => b.n);
+  const syms = g(
+    (t) => t.symbol,
+    (a, b) => b.n - a.n,
+  ).slice(0, 15);
+  body = `<div class="grid2" style="margin-top:0">${cmpTable(
+    "Long against short",
+    list.filter((t) => t.side !== "Short"),
+    list.filter((t) => t.side === "Short"),
+    "Long",
+    "Short",
+  )}
 <div class="card"><h3>By day of week</h3>${bt(byWd, "Day")}</div>
 <div class="card"><h3>By hour of entry</h3>${bt(byHr, "Hour")}</div>
 <div class="card"><h3>By time in trade</h3>${bt(hold, "Held")}</div>
@@ -1155,12 +1178,12 @@ function reportsView() {
 <div class="card"><h3>By position size</h3>${bt(size, "Quantity")}</div>
 <div class="card"><h3>By month of year</h3>${bt(byMo, "Month")}</div>
 <div class="card"><h3>By instrument</h3>${bt(
-      g(
-        (t) => t.type || "Stock",
-        (a, b) => b.n - a.n,
-      ),
-      "Instrument",
-    )}</div>
+    g(
+      (t) => t.type || "Stock",
+      (a, b) => b.n - a.n,
+    ),
+    "Instrument",
+  )}</div>
 <div class="card"><h3>Most traded symbols</h3>${bt(syms, "Symbol")}</div>
 ${
   accounts().length > 1
@@ -1170,94 +1193,102 @@ ${
       )}</div>`
     : ""
 }</div>`;
-  }
-  if (repTab === "days") {
-    const dayNet = {};
-    days.forEach((d) => (dayNet[d.k] = d.net));
-    const gd = days.filter((d) => d.net > 0),
-      rd = days.filter((d) => d.net < 0);
-    let sg = 0,
-      sr = 0,
-      cg = 0,
+  return body;
+}
+
+/* Reports, "days" tab. Returns the HTML and adds any charts to `later`. */
+function daysReport(list, days, S, later) {
+  let body = "";
+  const dayNet = {};
+  days.forEach((d) => (dayNet[d.k] = d.net));
+  const gd = days.filter((d) => d.net > 0),
+    rd = days.filter((d) => d.net < 0);
+  let sg = 0,
+    sr = 0,
+    cg = 0,
+    cr = 0;
+  days.forEach((d) => {
+    if (d.net > 0) {
+      cg++;
       cr = 0;
-    days.forEach((d) => {
-      if (d.net > 0) {
-        cg++;
-        cr = 0;
-      } else if (d.net < 0) {
-        cr++;
-        cg = 0;
-      } else {
-        cg = 0;
-        cr = 0;
-      }
-      sg = Math.max(sg, cg);
-      sr = Math.max(sr, cr);
-    });
-    const best = days.reduce((a, d) => (d.net > a.net ? d : a), days[0]),
-      worst = days.reduce((a, d) => (d.net < a.net ? d : a), days[0]);
-    body =
-      figs([
-        ["Green days", String(gd.length)],
-        ["Red days", String(rd.length)],
-        [
-          "Average green day",
-          gd.length ? money(gd.reduce((a, d) => a + d.net, 0) / gd.length, 1) : "–",
-          1,
-        ],
-        [
-          "Average red day",
-          rd.length ? money(rd.reduce((a, d) => a + d.net, 0) / rd.length, 1) : "–",
-          -1,
-        ],
-        ["Best day", money(best.net, 1) + " · " + fdate(best.k), best.net],
-        ["Worst day", money(worst.net, 1) + " · " + fdate(worst.k), worst.net],
-        ["Longest green streak", sg + " days"],
-        ["Longest red streak", sr + " days"],
-      ]) +
-      `<div class="grid2" style="margin-top:0">${cmpTable(
-        "Trades on green days against red days",
-        list.filter((t) => dayNet[t.date] > 0),
-        list.filter((t) => dayNet[t.date] < 0),
-        "Green days",
-        "Red days",
-        [
-          ["Days", (S, l) => String(new Set(l.map((t) => t.date)).size)],
-          [
-            "Trades per day",
-            (S, l) => {
-              const n = new Set(l.map((t) => t.date)).size;
-              return n ? (l.length / n).toFixed(1) : "–";
-            },
-          ],
-        ],
-      )}
-<div class="card"><h3>Daily P&amp;L</h3><div class="fig sm"><svg data-chart="r2"></svg></div></div></div>`;
-    later.push(["r2", dayChart(days.slice(-90))]);
-  }
-  if (repTab === "compare") {
-    const opts = cmpOptions(),
-      sel = (id, v) =>
-        `<select id="${id}" style="width:100%;min-height:44px;font-size:16px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 12px">${opts.map(([k, l]) => `<option value="${esc(k)}"${k === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
-    const lbl = (k) => (opts.find((o) => o[0] === k) || [k, k])[1];
-    const A = list.filter(cmpFilter(CMP.a)),
-      B = list.filter(cmpFilter(CMP.b));
-    const now = new Date(),
-      cm = ymd(now).slice(0, 7),
-      lm = ymd(new Date(now.getFullYear(), now.getMonth() - 1, 1)).slice(0, 7),
-      base = all().filter(match);
-    body = `<div class="card"><h3>Pick two groups to compare</h3><div class="fpanel" style="padding:0"><div><label for="cA">Group A</label>${sel("cA", CMP.a)}</div><div><label for="cB">Group B</label>${sel("cB", CMP.b)}</div></div></div>
-<div class="grid2">${cmpTable(
-      "Side by side",
-      A,
-      B,
-      lbl(CMP.a).replace(/^\w+: /, ""),
-      lbl(CMP.b).replace(/^\w+: /, ""),
+    } else if (d.net < 0) {
+      cr++;
+      cg = 0;
+    } else {
+      cg = 0;
+      cr = 0;
+    }
+    sg = Math.max(sg, cg);
+    sr = Math.max(sr, cr);
+  });
+  const best = days.reduce((a, d) => (d.net > a.net ? d : a), days[0]),
+    worst = days.reduce((a, d) => (d.net < a.net ? d : a), days[0]);
+  body =
+    figs([
+      ["Green days", String(gd.length)],
+      ["Red days", String(rd.length)],
       [
-        ["Average R", (S) => (S.avgR == null ? "–" : S.avgR.toFixed(2) + "R")],
-        ["Max drawdown", (S) => money(S.dd)],
+        "Average green day",
+        gd.length ? money(gd.reduce((a, d) => a + d.net, 0) / gd.length, 1) : "–",
+        1,
+      ],
+      [
+        "Average red day",
+        rd.length ? money(rd.reduce((a, d) => a + d.net, 0) / rd.length, 1) : "–",
+        -1,
+      ],
+      ["Best day", money(best.net, 1) + " · " + fdate(best.k), best.net],
+      ["Worst day", money(worst.net, 1) + " · " + fdate(worst.k), worst.net],
+      ["Longest green streak", sg + " days"],
+      ["Longest red streak", sr + " days"],
+    ]) +
+    `<div class="grid2" style="margin-top:0">${cmpTable(
+      "Trades on green days against red days",
+      list.filter((t) => dayNet[t.date] > 0),
+      list.filter((t) => dayNet[t.date] < 0),
+      "Green days",
+      "Red days",
+      [
+        ["Days", (S, l) => String(new Set(l.map((t) => t.date)).size)],
+        [
+          "Trades per day",
+          (S, l) => {
+            const n = new Set(l.map((t) => t.date)).size;
+            return n ? (l.length / n).toFixed(1) : "–";
+          },
+        ],
       ],
     )}
+<div class="card"><h3>Daily P&amp;L</h3><div class="fig sm"><svg data-chart="r2"></svg></div></div></div>`;
+  later.push(["r2", dayChart(days.slice(-90))]);
+  return body;
+}
+
+/* Reports, "compare" tab. Returns the HTML and adds any charts to `later`. */
+function compareReport(list, days, S, later) {
+  let body = "";
+  const opts = cmpOptions(),
+    sel = (id, v) =>
+      `<select id="${id}" style="width:100%;min-height:44px;font-size:16px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 12px">${opts.map(([k, l]) => `<option value="${esc(k)}"${k === v ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`;
+  const lbl = (k) => (opts.find((o) => o[0] === k) || [k, k])[1];
+  const A = list.filter(cmpFilter(CMP.a)),
+    B = list.filter(cmpFilter(CMP.b));
+  const now = new Date(),
+    cm = ymd(now).slice(0, 7),
+    lm = ymd(new Date(now.getFullYear(), now.getMonth() - 1, 1)).slice(0, 7),
+    base = all().filter(match);
+  body = `<div class="card"><h3>Pick two groups to compare</h3><div class="fpanel" style="padding:0"><div><label for="cA">Group A</label>${sel("cA", CMP.a)}</div><div><label for="cB">Group B</label>${sel("cB", CMP.b)}</div></div></div>
+<div class="grid2">${cmpTable(
+    "Side by side",
+    A,
+    B,
+    lbl(CMP.a).replace(/^\w+: /, ""),
+    lbl(CMP.b).replace(/^\w+: /, ""),
+    [
+      ["Average R", (S) => (S.avgR == null ? "–" : S.avgR.toFixed(2) + "R")],
+      ["Max drawdown", (S) => money(S.dd)],
+    ],
+  )}
 <div class="card"><h3>Equity curves</h3><p class="note" style="margin-top:0">Group A in black, group B in grey.</p><div class="fig sm"><svg data-chart="cmp"></svg></div></div>
 ${cmpTable(
   "This month against last month",
@@ -1266,151 +1297,155 @@ ${cmpTable(
   pd(cm + "-01").toLocaleDateString(undefined, { month: "short" }),
   pd(lm + "-01").toLocaleDateString(undefined, { month: "short" }),
 )}</div>`;
-    later.push([
-      "cmp",
-      (s) => {
-        const W = s.clientWidth,
-          H = s.clientHeight;
-        if (!W || !H) return;
-        const cum = (l) => {
-          let c = 0;
-          return [0, ...l.map((t) => (c += t.pnl))];
-        };
-        const a = cum(A),
-          b = cum(B),
-          m = { l: 6, r: 10, t: 14, b: 10 };
-        const tk = nice(Math.min(0, ...a, ...b), Math.max(0, ...a, ...b), 4),
-          y0 = tk[0],
-          y1 = tk[tk.length - 1];
-        const Y = (v) => m.t + (H - m.t - m.b) * (1 - (v - y0) / (y1 - y0));
-        const path = (p) =>
-          p
-            .map(
-              (v, i) =>
-                (i ? "L" : "M") +
-                (m.l + ((W - m.l - m.r) * i) / Math.max(1, p.length - 1)).toFixed(1) +
-                "," +
-                Y(v).toFixed(1),
-            )
-            .join("");
-        s.innerHTML =
-          tk
-            .map(
-              (v) =>
-                `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${m.l}" y="${Y(v) - 5}">${esc(compact(v).replace("+", ""))}</text>`,
-            )
-            .join("") +
-          `<path d="${path(b)}" fill="none" stroke="var(--mute)" stroke-width="2"/><path d="${path(a)}" fill="none" stroke="var(--ink)" stroke-width="2.2"/>`;
-      },
-    ]);
-  }
-  if (repTab === "tags") {
-    const tags = groupBy(list, (t) => t.tags || []).sort((a, b) => b.net - a.net);
-    const untagged = list.filter((t) => !(t.tags || []).length).length;
-    body = `<div class="card"><h3>Every tag</h3><p class="note" style="margin-top:0">Tap a tag to see its trades.${untagged ? ` ${untagged} trade${untagged > 1 ? "s have" : " has"} no tags.` : ""}</p><div class="scroll"><table class="stack"><thead><tr><th>Tag</th><th class="num">Trades</th><th class="num">Win %</th><th class="num">Average</th><th class="num">Profit factor</th><th class="num">Average R</th><th class="num">Net</th></tr></thead><tbody>${
-      tags
-        .map((g) => {
-          const ts = list.filter((t) => (t.tags || []).includes(g.k)),
-            T = stats(ts);
-          return `<tr data-tagrow="${esc(g.k)}" tabindex="0"><td data-l="Tag"><span class="tag">${esc(g.k)}</span></td><td data-l="Trades" class="num">${g.n}</td><td data-l="Win %" class="num">${Math.round(T.wr * 100)}%</td><td data-l="Average" class="num ${cls(T.exp)}">${esc(money(T.exp, 1))}</td><td data-l="Profit factor" class="num">${T.pf === Infinity ? "∞" : T.pf.toFixed(2)}</td><td data-l="Average R" class="num">${T.avgR == null ? "–" : T.avgR.toFixed(2) + "R"}</td><td data-l="Net" class="num ${cls(T.net)}">${esc(money(T.net, 1))}</td></tr>`;
-        })
-        .join("") ||
-      '<tr><td colspan="7" class="note">No tags yet. Add tags to your trades to compare setups and mistakes.</td></tr>'
-    }</tbody></table></div></div>`;
-  }
-  if (repTab === "risk") {
-    const rb = buckets(list, rOf, [
-      ["≤−2", -Infinity, -2],
-      ["−2…−1", -2, -1],
-      ["−1…0", -1, 0],
-      ["0…1", 0, 1],
-      ["1…2", 1, 2],
-      ["2…3", 2, 3],
-      ["≥3", 3, Infinity],
-    ]);
-    const withR = list.filter((t) => rOf(t) != null),
-      rs = withR.map(rOf),
-      rmx = Math.max(1, ...rb.map((b) => b.n));
-    const tagR = groupBy(withR, (t) => t.tags || [])
-      .map((g) => {
-        const v = withR.filter((t) => (t.tags || []).includes(g.k)).map(rOf);
-        return { k: g.k, n: g.n, r: v.reduce((a, b) => a + b, 0) / v.length };
-      })
-      .sort((a, b) => b.r - a.r);
-    body = withR.length
-      ? figs([
-          ["Average R", (rs.reduce((a, b) => a + b, 0) / rs.length).toFixed(2) + "R", 1],
-          ["Total R", rs.reduce((a, b) => a + b, 0).toFixed(1) + "R"],
-          ["Best trade", Math.max(...rs).toFixed(2) + "R"],
-          ["Worst trade", Math.min(...rs).toFixed(2) + "R"],
-          ["Trades with a stop", Math.round((withR.length / list.length) * 100) + "%"],
-          ["Losses beyond −1R", String(rs.filter((r) => r < -1.05).length)],
-        ]) +
-        `<div class="grid2" style="margin-top:0"><div class="card"><h3>How your R results spread out</h3><div class="hist">${rb.map((b, i) => `<div><span>${b.n || ""}</span><b style="height:${((b.n / rmx) * 85).toFixed(1)}%;background:var(--${i < 3 ? "dn" : "up"})"></b></div>`).join("")}</div><div class="hlab">${rb.map((b) => `<span>${esc(b.k)}</span>`).join("")}</div><p class="note" style="margin:8px 0 0">Losses beyond −1R mean a stop was moved or skipped.</p></div>
-<div class="card"><h3>Average R by tag</h3>${tagR.length ? `<div class="rows">${tagR.map((r) => `<div class="rw"><span>${esc(r.k)}</span><span class="trk"><b style="${r.r >= 0 ? "left:50%" : "right:50%"};width:${Math.min(50, Math.abs(r.r) * 20).toFixed(1)}%;background:var(--${r.r >= 0 ? "up" : "dn"})"></b></span><span class="num ${cls(r.r)}">${r.r.toFixed(2)}R</span></div>`).join("")}</div>` : '<p class="note">No tagged trades with a stop.</p>'}</div></div>`
-      : '<div class="card empty">Add a stop price to your trades to see results in R.</div>';
-  }
-  if (repTab === "exits") {
-    const hl = list.filter(
-      (t) => t.high !== "" && t.high != null && t.low !== "" && t.low != null && +t.high >= +t.low,
-    );
-    if (!hl.length)
-      body =
-        '<div class="card empty">Fill in the highest and lowest price on your trades to see how much of each move you kept.</div>';
-    else {
-      const rows = hl.map((t) => {
-        const dir = t.side === "Short" ? -1 : 1,
-          mult = (+t.mult || 1) * +t.qty,
-          mfe = dir > 0 ? t.high - t.entry : t.entry - t.low,
-          mae = dir > 0 ? t.entry - t.low : t.high - t.entry,
-          mv = (t.exit - t.entry) * dir,
-          risk = Math.abs(t.entry - t.stop);
-        return {
-          t,
-          cap: mfe > 0 ? Math.max(-1, Math.min(1, mv / mfe)) : null,
-          pot: Math.max(0, mfe) * mult - (+t.fees || 0),
-          mfeR: t.stop && risk > 0 ? mfe / risk : null,
-          maeR: t.stop && risk > 0 ? mae / risk : null,
-        };
-      });
-      const avg = (a) => {
-        a = a.filter((x) => x != null);
-        return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+  later.push([
+    "cmp",
+    (s) => {
+      const W = s.clientWidth,
+        H = s.clientHeight;
+      if (!W || !H) return;
+      const cum = (l) => {
+        let c = 0;
+        return [0, ...l.map((t) => (c += t.pnl))];
       };
-      const pot = rows.reduce((a, r) => a + r.pot, 0),
-        act = hl.reduce((a, t) => a + t.pnl, 0),
-        cap = avg(rows.map((r) => r.cap)),
-        mf = avg(rows.map((r) => r.mfeR)),
-        ma = avg(rows.map((r) => r.maeR));
-      body =
-        figs([
-          ["Share of move kept", cap == null ? "–" : Math.round(cap * 100) + "%"],
-          ["Best-exit P&L", money(pot, 1)],
-          ["Your P&L", money(act, 1), act],
-          ["Left on the table", money(Math.max(0, pot - act))],
-          ["Average MFE", mf == null ? "–" : mf.toFixed(2) + "R"],
-          ["Average MAE", ma == null ? "–" : ma.toFixed(2) + "R"],
-        ]) +
-        `<p class="note">MFE is how far price moved in your favour after entry, and MAE how far it went against you, both in units of your risk. Based on ${hl.length} trades with a high and low filled in.</p>
-<div class="card"><h3>Trades that gave back the most</h3><div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Symbol</th><th class="num">Kept</th><th class="num">Best exit</th><th class="num">P&amp;L</th></tr></thead><tbody>${rows
-          .filter((r) => r.cap != null)
-          .sort((a, b) => a.cap - b.cap)
-          .slice(0, 12)
+      const a = cum(A),
+        b = cum(B),
+        m = { l: 6, r: 10, t: 14, b: 10 };
+      const tk = nice(Math.min(0, ...a, ...b), Math.max(0, ...a, ...b), 4),
+        y0 = tk[0],
+        y1 = tk[tk.length - 1];
+      const Y = (v) => m.t + (H - m.t - m.b) * (1 - (v - y0) / (y1 - y0));
+      const path = (p) =>
+        p
           .map(
-            (r) =>
-              `<tr data-id="${esc(r.t.id)}" tabindex="0"><td data-l="Date">${esc(fdate(r.t.date))}</td><td data-l="Symbol"><b>${esc(r.t.symbol)}</b> <span class="note">${esc(r.t.side)}</span></td><td data-l="Kept" class="num">${Math.round(r.cap * 100)}%</td><td data-l="Best exit" class="num">${esc(money(r.pot, 1))}</td><td data-l="P&L" class="num ${cls(r.t.pnl)}">${esc(money(r.t.pnl, 1))}</td></tr>`,
+            (v, i) =>
+              (i ? "L" : "M") +
+              (m.l + ((W - m.l - m.r) * i) / Math.max(1, p.length - 1)).toFixed(1) +
+              "," +
+              Y(v).toFixed(1),
           )
-          .join("")}</tbody></table></div></div>`;
-    }
-  }
-  setTimeout(() => {
-    later.forEach(([k, f]) => {
-      const el = document.querySelector(`svg[data-chart="${k}"]`);
-      if (el) charts.set(el, f);
+          .join("");
+      s.innerHTML =
+        tk
+          .map(
+            (v) =>
+              `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${m.l}" y="${Y(v) - 5}">${esc(compact(v).replace("+", ""))}</text>`,
+          )
+          .join("") +
+        `<path d="${path(b)}" fill="none" stroke="var(--mute)" stroke-width="2"/><path d="${path(a)}" fill="none" stroke="var(--ink)" stroke-width="2.2"/>`;
+    },
+  ]);
+  return body;
+}
+
+/* Reports, "tags" tab. Returns the HTML and adds any charts to `later`. */
+function tagsReport(list, days, S, later) {
+  let body = "";
+  const tags = groupBy(list, (t) => t.tags || []).sort((a, b) => b.net - a.net);
+  const untagged = list.filter((t) => !(t.tags || []).length).length;
+  body = `<div class="card"><h3>Every tag</h3><p class="note" style="margin-top:0">Tap a tag to see its trades.${untagged ? ` ${untagged} trade${untagged > 1 ? "s have" : " has"} no tags.` : ""}</p><div class="scroll"><table class="stack"><thead><tr><th>Tag</th><th class="num">Trades</th><th class="num">Win %</th><th class="num">Average</th><th class="num">Profit factor</th><th class="num">Average R</th><th class="num">Net</th></tr></thead><tbody>${
+    tags
+      .map((g) => {
+        const ts = list.filter((t) => (t.tags || []).includes(g.k)),
+          T = stats(ts);
+        return `<tr data-tagrow="${esc(g.k)}" tabindex="0"><td data-l="Tag"><span class="tag">${esc(g.k)}</span></td><td data-l="Trades" class="num">${g.n}</td><td data-l="Win %" class="num">${Math.round(T.wr * 100)}%</td><td data-l="Average" class="num ${cls(T.exp)}">${esc(money(T.exp, 1))}</td><td data-l="Profit factor" class="num">${T.pf === Infinity ? "∞" : T.pf.toFixed(2)}</td><td data-l="Average R" class="num">${T.avgR == null ? "–" : T.avgR.toFixed(2) + "R"}</td><td data-l="Net" class="num ${cls(T.net)}">${esc(money(T.net, 1))}</td></tr>`;
+      })
+      .join("") ||
+    '<tr><td colspan="7" class="note">No tags yet. Add tags to your trades to compare setups and mistakes.</td></tr>'
+  }</tbody></table></div></div>`;
+  return body;
+}
+
+/* Reports, "risk" tab. Returns the HTML and adds any charts to `later`. */
+function riskReport(list, days, S, later) {
+  let body = "";
+  const rb = buckets(list, rOf, [
+    ["≤−2", -Infinity, -2],
+    ["−2…−1", -2, -1],
+    ["−1…0", -1, 0],
+    ["0…1", 0, 1],
+    ["1…2", 1, 2],
+    ["2…3", 2, 3],
+    ["≥3", 3, Infinity],
+  ]);
+  const withR = list.filter((t) => rOf(t) != null),
+    rs = withR.map(rOf),
+    rmx = Math.max(1, ...rb.map((b) => b.n));
+  const tagR = groupBy(withR, (t) => t.tags || [])
+    .map((g) => {
+      const v = withR.filter((t) => (t.tags || []).includes(g.k)).map(rOf);
+      return { k: g.k, n: g.n, r: v.reduce((a, b) => a + b, 0) / v.length };
+    })
+    .sort((a, b) => b.r - a.r);
+  body = withR.length
+    ? figs([
+        ["Average R", (rs.reduce((a, b) => a + b, 0) / rs.length).toFixed(2) + "R", 1],
+        ["Total R", rs.reduce((a, b) => a + b, 0).toFixed(1) + "R"],
+        ["Best trade", Math.max(...rs).toFixed(2) + "R"],
+        ["Worst trade", Math.min(...rs).toFixed(2) + "R"],
+        ["Trades with a stop", Math.round((withR.length / list.length) * 100) + "%"],
+        ["Losses beyond −1R", String(rs.filter((r) => r < -1.05).length)],
+      ]) +
+      `<div class="grid2" style="margin-top:0"><div class="card"><h3>How your R results spread out</h3><div class="hist">${rb.map((b, i) => `<div><span>${b.n || ""}</span><b style="height:${((b.n / rmx) * 85).toFixed(1)}%;background:var(--${i < 3 ? "dn" : "up"})"></b></div>`).join("")}</div><div class="hlab">${rb.map((b) => `<span>${esc(b.k)}</span>`).join("")}</div><p class="note" style="margin:8px 0 0">Losses beyond −1R mean a stop was moved or skipped.</p></div>
+<div class="card"><h3>Average R by tag</h3>${tagR.length ? `<div class="rows">${tagR.map((r) => `<div class="rw"><span>${esc(r.k)}</span><span class="trk"><b style="${r.r >= 0 ? "left:50%" : "right:50%"};width:${Math.min(50, Math.abs(r.r) * 20).toFixed(1)}%;background:var(--${r.r >= 0 ? "up" : "dn"})"></b></span><span class="num ${cls(r.r)}">${r.r.toFixed(2)}R</span></div>`).join("")}</div>` : '<p class="note">No tagged trades with a stop.</p>'}</div></div>`
+    : '<div class="card empty">Add a stop price to your trades to see results in R.</div>';
+  return body;
+}
+
+/* Reports, "exits" tab. Returns the HTML and adds any charts to `later`. */
+function exitsReport(list, days, S, later) {
+  let body = "";
+  const hl = list.filter(
+    (t) => t.high !== "" && t.high != null && t.low !== "" && t.low != null && +t.high >= +t.low,
+  );
+  if (!hl.length)
+    body =
+      '<div class="card empty">Fill in the highest and lowest price on your trades to see how much of each move you kept.</div>';
+  else {
+    const rows = hl.map((t) => {
+      const dir = t.side === "Short" ? -1 : 1,
+        mult = (+t.mult || 1) * +t.qty,
+        mfe = dir > 0 ? t.high - t.entry : t.entry - t.low,
+        mae = dir > 0 ? t.entry - t.low : t.high - t.entry,
+        mv = (t.exit - t.entry) * dir,
+        risk = Math.abs(t.entry - t.stop);
+      return {
+        t,
+        cap: mfe > 0 ? Math.max(-1, Math.min(1, mv / mfe)) : null,
+        pot: Math.max(0, mfe) * mult - (+t.fees || 0),
+        mfeR: t.stop && risk > 0 ? mfe / risk : null,
+        maeR: t.stop && risk > 0 ? mae / risk : null,
+      };
     });
-    mount();
-  });
-  return top + body;
+    const avg = (a) => {
+      a = a.filter((x) => x != null);
+      return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null;
+    };
+    const pot = rows.reduce((a, r) => a + r.pot, 0),
+      act = hl.reduce((a, t) => a + t.pnl, 0),
+      cap = avg(rows.map((r) => r.cap)),
+      mf = avg(rows.map((r) => r.mfeR)),
+      ma = avg(rows.map((r) => r.maeR));
+    body =
+      figs([
+        ["Share of move kept", cap == null ? "–" : Math.round(cap * 100) + "%"],
+        ["Best-exit P&L", money(pot, 1)],
+        ["Your P&L", money(act, 1), act],
+        ["Left on the table", money(Math.max(0, pot - act))],
+        ["Average MFE", mf == null ? "–" : mf.toFixed(2) + "R"],
+        ["Average MAE", ma == null ? "–" : ma.toFixed(2) + "R"],
+      ]) +
+      `<p class="note">MFE is how far price moved in your favour after entry, and MAE how far it went against you, both in units of your risk. Based on ${hl.length} trades with a high and low filled in.</p>
+<div class="card"><h3>Trades that gave back the most</h3><div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Symbol</th><th class="num">Kept</th><th class="num">Best exit</th><th class="num">P&amp;L</th></tr></thead><tbody>${rows
+        .filter((r) => r.cap != null)
+        .sort((a, b) => a.cap - b.cap)
+        .slice(0, 12)
+        .map(
+          (r) =>
+            `<tr data-id="${esc(r.t.id)}" tabindex="0"><td data-l="Date">${esc(fdate(r.t.date))}</td><td data-l="Symbol"><b>${esc(r.t.symbol)}</b> <span class="note">${esc(r.t.side)}</span></td><td data-l="Kept" class="num">${Math.round(r.cap * 100)}%</td><td data-l="Best exit" class="num">${esc(money(r.pot, 1))}</td><td data-l="P&L" class="num ${cls(r.t.pnl)}">${esc(money(r.t.pnl, 1))}</td></tr>`,
+        )
+        .join("")}</tbody></table></div></div>`;
+  }
+  return body;
 }
 
 /* ---------- journal (one card per day) ---------- */
@@ -2460,77 +2495,84 @@ ${(tokens || []).length ? `<div class="scroll" style="margin-top:12px"><table><t
 <div class="card"><h3>Price charts</h3><p class="note" style="margin-top:0">Optional. A free key from alphavantage.co gives daily charts on each trade. Intraday charts need their paid plan.</p><form id="avForm"><div class="fld"><label for="avKey">Alpha Vantage key</label><input id="avKey" type="password" autocomplete="off" value="${esc(ls.get("tl-av-key", ""))}" ${inp}></div><div class="acts"><button class="btn pri" type="submit">Save</button></div></form></div>
 <div class="card"><h3>Sync database</h3><p class="note" style="margin-top:0">Your Supabase project. Usually filled in for you by the app's config file.</p><form id="sbForm"><div class="fld"><label for="sbUrl">Project URL</label><input id="sbUrl" value="${esc(CFG.url)}" placeholder="https://xxxx.supabase.co" ${inp}></div><div class="fld" style="margin-top:10px"><label for="sbKey">Public (anon) key</label><input id="sbKey" value="${esc(CFG.key)}" ${inp}></div><div class="acts"><button class="btn pri" type="submit">Save and reconnect</button></div></form></div></div>`;
 }
+// The coach page's question box.
+function submitCoachForm(f) {
+  if (f.id === "coachForm") {
+    const q = $("#coachIn").value.trim();
+    if (q && !coachBusy) {
+      coachDraft = "";
+      askCoach(q);
+    }
+  }
+}
+// The forms in the Settings section: sign in, new password, AI keys, sync database.
+async function submitSettingsForm(f, e) {
+  if (f.id === "authForm") {
+    const email = $("#auEmail").value.trim(),
+      password = $("#auPw").value,
+      up = e.submitter && e.submitter.dataset.mode === "up";
+    const r = up
+      ? await sb.auth.signUp({
+          email,
+          password,
+          options: { emailRedirectTo: location.origin + location.pathname },
+        })
+      : await sb.auth.signInWithPassword({ email, password });
+    if (r.error) throw r.error;
+    if (up && !r.data.session)
+      toast("Check your email to confirm your account, then sign in here.");
+  }
+  if (f.id === "pwForm") {
+    const { error } = await sb.auth.updateUser({ password: $("#newPw").value });
+    if (error) throw error;
+    recovery = false;
+    toast("Password saved");
+    render();
+  }
+  if (f.id === "tokForm") {
+    const raw = new Uint8Array(24);
+    crypto.getRandomValues(raw);
+    const token =
+      "tl_" +
+      btoa(String.fromCharCode(...raw))
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/, "");
+    const { error } = await sb.from("api_tokens").insert({
+      user_id: uid,
+      label: $("#tokLabel").value.trim() || "AI",
+      token_hash: await sha256(token),
+      token_hint: token.slice(-4),
+    });
+    if (error) throw error;
+    newToken = token;
+    tokens = null;
+    render();
+  }
+  if (f.id === "aiForm") {
+    ls.set("tl-ai-key", $("#aiKey").value.trim());
+    ls.set("tl-ai-model", $("#aiModel").value);
+    toast("Saved on this device");
+    render();
+  }
+  if (f.id === "avForm") {
+    ls.set("tl-av-key", $("#avKey").value.trim());
+    toast("Saved on this device");
+  }
+  if (f.id === "sbForm") {
+    ls.set("tl-sb-url", $("#sbUrl").value.trim());
+    ls.set("tl-sb-key", $("#sbKey").value.trim());
+    location.reload();
+  }
+}
+// Every form in the app is sent through here.
 async function handleForms(e) {
   const f = e.target;
   if (!f.id) return;
   e.preventDefault();
   try {
-    if (f.id === "coachForm") {
-      const q = $("#coachIn").value.trim();
-      if (q && !coachBusy) {
-        coachDraft = "";
-        askCoach(q);
-      }
-    }
-    if (f.id === "authForm") {
-      const email = $("#auEmail").value.trim(),
-        password = $("#auPw").value,
-        up = e.submitter && e.submitter.dataset.mode === "up";
-      const r = up
-        ? await sb.auth.signUp({
-            email,
-            password,
-            options: { emailRedirectTo: location.origin + location.pathname },
-          })
-        : await sb.auth.signInWithPassword({ email, password });
-      if (r.error) throw r.error;
-      if (up && !r.data.session)
-        toast("Check your email to confirm your account, then sign in here.");
-    }
-    if (f.id === "pwForm") {
-      const { error } = await sb.auth.updateUser({ password: $("#newPw").value });
-      if (error) throw error;
-      recovery = false;
-      toast("Password saved");
-      render();
-    }
-    if (f.id === "tokForm") {
-      const raw = new Uint8Array(24);
-      crypto.getRandomValues(raw);
-      const token =
-        "tl_" +
-        btoa(String.fromCharCode(...raw))
-          .replace(/\+/g, "-")
-          .replace(/\//g, "_")
-          .replace(/=+$/, "");
-      const { error } = await sb
-        .from("api_tokens")
-        .insert({
-          user_id: uid,
-          label: $("#tokLabel").value.trim() || "AI",
-          token_hash: await sha256(token),
-          token_hint: token.slice(-4),
-        });
-      if (error) throw error;
-      newToken = token;
-      tokens = null;
-      render();
-    }
-    if (f.id === "aiForm") {
-      ls.set("tl-ai-key", $("#aiKey").value.trim());
-      ls.set("tl-ai-model", $("#aiModel").value);
-      toast("Saved on this device");
-      render();
-    }
-    if (f.id === "avForm") {
-      ls.set("tl-av-key", $("#avKey").value.trim());
-      toast("Saved on this device");
-    }
-    if (f.id === "sbForm") {
-      ls.set("tl-sb-url", $("#sbUrl").value.trim());
-      ls.set("tl-sb-key", $("#sbKey").value.trim());
-      location.reload();
-    }
+    submitCoachForm(f);
+    await submitSettingsForm(f, e);
   } catch (err) {
     toast((err && err.message) || "Something went wrong");
   }
@@ -2609,39 +2651,24 @@ function onRoute() {
   render();
   window.scrollTo(0, 0);
 }
-window.addEventListener("hashchange", onRoute);
-document.addEventListener("submit", handleForms);
-$("#addTop").addEventListener("click", () => openTrade());
-$("#addBot").addEventListener("click", (e) => {
-  e.preventDefault();
-  openTrade();
-});
-$("#toastUndo").addEventListener("click", () => {
-  undoFn && undoFn();
-  $("#toast").style.display = "none";
-});
-$("#modal").addEventListener("click", (e) => {
-  if (e.target.id === "modal") closeModal();
-});
-$("#modal").addEventListener("input", live);
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && $("#lb").classList.contains("open")) {
-    $("#lb").classList.remove("open");
-    return;
-  }
-  if (e.key === "Escape" && $("#modal").classList.contains("open")) closeModal();
-  if (e.key === "Enter" && e.target.matches("[data-id],[data-open]")) e.target.click();
-});
+/* ---------- events: typing ---------- */
 let qT = 0,
   nT = 0;
-document.addEventListener("input", (e) => {
-  const t = e.target;
+// Redraw the screen after a short pause, so typing stays smooth.
+function renderSoon(ms) {
+  clearTimeout(qT);
+  qT = setTimeout(render, ms);
+}
+function onCoachInput(t) {
   if (t.id === "coachIn") coachDraft = t.value;
+}
+function onFilterInput(t) {
   if (t.id === "fQ") {
     F.q = t.value;
-    clearTimeout(qT);
-    qT = setTimeout(render, 180);
+    renderSoon(180);
   }
+}
+function onJournalNoteInput(t) {
   if (t.classList.contains("jnote")) {
     const day = t.dataset.date,
       v = t.value,
@@ -2658,24 +2685,34 @@ document.addEventListener("input", (e) => {
       }
     }, 700);
   }
+}
+function onHoldFilterInput(t) {
   if (["fHmin", "fHmax"].includes(t.id)) {
     F[t.id === "fHmin" ? "hmin" : "hmax"] = t.value;
-    clearTimeout(qT);
-    qT = setTimeout(render, 400);
+    renderSoon(400);
   }
+}
+function onImportInput(t) {
   if (t.id === "i-acct") {
     IMP.account = t.value;
-    clearTimeout(qT);
-    qT = setTimeout(render, 400);
+    renderSoon(400);
   }
   if (t.id === "i-mult" || t.id === "i-tag") {
     IMP[t.id === "i-mult" ? "mult" : "tag"] = t.value;
-    clearTimeout(qT);
-    qT = setTimeout(render, 400);
+    renderSoon(400);
   }
-});
-document.addEventListener("change", async (e) => {
+}
+function onInput(e) {
   const t = e.target;
+  onCoachInput(t);
+  onFilterInput(t);
+  onJournalNoteInput(t);
+  onHoldFilterInput(t);
+  onImportInput(t);
+}
+
+/* ---------- events: dropdowns and file pickers ---------- */
+function onFilterChange(t) {
   if (t.id === "fRange") {
     F.range = t.value;
     render();
@@ -2708,6 +2745,8 @@ document.addEventListener("change", async (e) => {
     F.type = t.value;
     render();
   }
+}
+function onCompareChange(t) {
   if (t.id === "cA") {
     CMP.a = t.value;
     render();
@@ -2716,6 +2755,8 @@ document.addEventListener("change", async (e) => {
     CMP.b = t.value;
     render();
   }
+}
+function onImportChange(t) {
   if (t.dataset.map) {
     IMP.map[t.dataset.map] = t.value;
     render();
@@ -2725,38 +2766,59 @@ document.addEventListener("change", async (e) => {
     if (t.value === "Option" && +IMP.mult === 1) IMP.mult = 100;
     render();
   }
+}
+function onCurrencyChange(t) {
   if (t.id === "cur") {
     currency = t.value;
     ls.set("tl-cur", currency);
     render();
   }
+}
+function onScreenshotPick(t) {
   if (t.id === "f-img" && t.files.length) {
     addImages([...t.files]);
   }
+}
+async function onCsvFilePick(t) {
   if (t.id === "file" && t.files[0]) {
     loadCSV(await t.files[0].text(), t.files[0].name);
   }
-});
-let wipeArm = 0,
-  delArm = 0;
-document.addEventListener("click", async (e) => {
+}
+async function onChange(e) {
+  const t = e.target;
+  onFilterChange(t);
+  onCompareChange(t);
+  onImportChange(t);
+  onCurrencyChange(t);
+  onScreenshotPick(t);
+  await onCsvFilePick(t);
+}
+
+/* ---------- events: clicks on special items (each returns true when it handled the click) ---------- */
+function lightboxClick(e) {
   const lbi = e.target.closest("[data-lb]");
   if (lbi) {
     $("#lbImg").src = imgURL[lbi.dataset.lb] || "";
     $("#lb").classList.add("open");
-    return;
+    return true;
   }
   if (e.target.closest("#lb")) {
     $("#lb").classList.remove("open");
-    return;
+    return true;
   }
+  return false;
+}
+function openTradeClick(e) {
   const o = e.target.closest("[data-open],tr[data-id]");
   if (o && !e.target.closest("#modal")) {
     detailId = o.dataset.open || o.dataset.id;
     render();
     window.scrollTo(0, 0);
-    return;
+    return true;
   }
+  return false;
+}
+function reportsClick(e) {
   const mo = e.target.closest("tr[data-month]");
   if (mo) {
     const m = mo.dataset.month;
@@ -2765,68 +2827,85 @@ document.addEventListener("click", async (e) => {
     F.range = "all";
     moreF = true;
     render();
-    return;
+    return true;
   }
   const tg = e.target.closest("tr[data-tagrow]");
   if (tg) {
     F.tag = tg.dataset.tagrow;
     moreF = true;
     location.hash = "#trades";
-    return;
+    return true;
   }
   const rt = e.target.closest("[data-rtab]");
   if (rt) {
     repTab = rt.dataset.rtab;
     render();
-    return;
+    return true;
   }
+  return false;
+}
+function calendarDayClick(e) {
   const dd = e.target.closest("[data-day]");
   if (dd) {
     selDay = selDay === dd.dataset.day ? "" : dd.dataset.day;
     render();
-    return;
+    return true;
   }
+  return false;
+}
+function importModeClick(e) {
   const md = e.target.closest("[data-mode]");
   if (md) {
     IMP.mode = md.dataset.mode;
     guessMap();
     render();
-    return;
+    return true;
   }
+  return false;
+}
+function coachClick(e) {
   const qq = e.target.closest("[data-q]");
   if (qq && !coachBusy) {
     askCoach(qq.dataset.q);
-    return;
+    return true;
   }
   const sg = e.target.closest("[data-sug]");
   if (sg) {
     setSuggestion(sg.dataset.sug, sg.dataset.st);
-    return;
+    return true;
   }
+  return false;
+}
+async function revokeToken(id) {
+  const { error } = await sb.from("api_tokens").update({ revoked: true }).eq("id", id);
+  if (error) toast(error.message);
+  tokens = null;
+  loadTokens();
+}
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied");
+  } catch {
+    toast("Copy was blocked. Select the text and copy it by hand.");
+  }
+}
+function settingsClick(e) {
   const rv = e.target.closest("[data-revoke]");
   if (rv) {
-    const { error } = await sb
-      .from("api_tokens")
-      .update({ revoked: true })
-      .eq("id", rv.dataset.revoke);
-    if (error) toast(error.message);
-    tokens = null;
-    loadTokens();
-    return;
+    revokeToken(rv.dataset.revoke);
+    return true;
   }
   const cp = e.target.closest("[data-copy]");
   if (cp) {
-    try {
-      await navigator.clipboard.writeText(cp.dataset.copy);
-      toast("Copied");
-    } catch {
-      toast("Copy was blocked. Select the text and copy it by hand.");
-    }
-    return;
+    copyText(cp.dataset.copy);
+    return true;
   }
-  const b = e.target.closest("[data-act]");
-  if (!b) return;
-  const a = b.dataset.act;
+  return false;
+}
+
+/* ---------- events: buttons with data-act="..." ---------- */
+async function coachActions(a, b) {
   if (a === "save-coach") {
     const m = coachMsgs[+b.dataset.i],
       q = coachMsgs[+b.dataset.i - 1];
@@ -2845,6 +2924,8 @@ document.addEventListener("click", async (e) => {
     coachMsgs = [];
     render();
   }
+}
+async function settingsActions(a) {
   if (a === "sign-out") {
     await sb.auth.signOut();
     toast("Signed out");
@@ -2864,7 +2945,8 @@ document.addEventListener("click", async (e) => {
     newToken = null;
     render();
   }
-  if (a === "add") openTrade();
+}
+function filterActions(a) {
   if (a === "more-f") {
     moreF = !moreF;
     render();
@@ -2885,6 +2967,8 @@ document.addEventListener("click", async (e) => {
     });
     render();
   }
+}
+function detailActions(a, b) {
   if (a === "back") {
     detailId = null;
     render();
@@ -2903,28 +2987,15 @@ document.addEventListener("click", async (e) => {
     const t = all().find((x) => x.id === detailId);
     if (t) loadChart(t);
   }
+}
+function journalActions(a) {
   if (a === "jmore") {
     jPage += 10;
     render();
   }
+}
+function calendarActions(a) {
   if (a === "add-day") openTrade(null, selDay);
-  if (a === "close") closeModal();
-  if (a === "rm-img" && editing) {
-    const id = b.dataset.img;
-    editing.images = editing.images.filter((x) => x !== id);
-    editing._rm.push(id);
-    $("#thumbs").innerHTML = thumbsHTML(editing, false);
-    resolveImgs();
-  }
-  if (a === "hide-samples") {
-    hideSamples = true;
-    ls.set("tl-hide-samples", true);
-    render();
-  }
-  if (a === "more") {
-    page += 100;
-    render();
-  }
   if (a === "prev" || a === "next") {
     calM += a === "prev" ? -1 : 1;
     if (calM < 0) {
@@ -2944,6 +3015,29 @@ document.addEventListener("click", async (e) => {
     calM = d.getMonth();
     selDay = ymd(d);
     render();
+  }
+}
+function tradesListActions(a) {
+  if (a === "add") openTrade();
+  if (a === "hide-samples") {
+    hideSamples = true;
+    ls.set("tl-hide-samples", true);
+    render();
+  }
+  if (a === "more") {
+    page += 100;
+    render();
+  }
+}
+let delArm = 0;
+async function tradeFormActions(a, b) {
+  if (a === "close") closeModal();
+  if (a === "rm-img" && editing) {
+    const id = b.dataset.img;
+    editing.images = editing.images.filter((x) => x !== id);
+    editing._rm.push(id);
+    $("#thumbs").innerHTML = thumbsHTML(editing, false);
+    resolveImgs();
   }
   if (a === "save" || a === "dup") {
     const f = $("#tf");
@@ -2989,6 +3083,8 @@ document.addEventListener("click", async (e) => {
     await del(t.id);
     toast(`Deleted ${t.symbol} trade`, () => put(t));
   }
+}
+async function importActions(a, b) {
   if (a === "paste") {
     const v = $("#paste").value;
     if (v.trim()) loadCSV(v, "Pasted text");
@@ -3022,6 +3118,9 @@ document.addEventListener("click", async (e) => {
       render();
     }
   }
+}
+let wipeArm = 0;
+async function yourDataActions(a, b) {
   if (a === "export") {
     const blob = new Blob([toCSV()], { type: "text/csv" }),
       u = URL.createObjectURL(blob),
@@ -3052,6 +3151,63 @@ document.addEventListener("click", async (e) => {
     await bulkDel(keep.map((t) => t.id));
     toast("All trades deleted", () => bulkPut(keep));
   }
-});
-onRoute();
-setTimeout(connect, 0);
+}
+function onClick(e) {
+  if (lightboxClick(e)) return;
+  if (openTradeClick(e)) return;
+  if (reportsClick(e)) return;
+  if (calendarDayClick(e)) return;
+  if (importModeClick(e)) return;
+  if (coachClick(e)) return;
+  if (settingsClick(e)) return;
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  const a = b.dataset.act;
+  // Each group only acts on its own button names, so at most one of these does anything.
+  coachActions(a, b);
+  settingsActions(a);
+  tradesListActions(a);
+  filterActions(a);
+  detailActions(a, b);
+  journalActions(a);
+  calendarActions(a);
+  tradeFormActions(a, b);
+  importActions(a, b);
+  yourDataActions(a, b);
+}
+
+/* ---------- events: keyboard ---------- */
+function onKeydown(e) {
+  if (e.key === "Escape" && $("#lb").classList.contains("open")) {
+    $("#lb").classList.remove("open");
+    return;
+  }
+  if (e.key === "Escape" && $("#modal").classList.contains("open")) closeModal();
+  if (e.key === "Enter" && e.target.matches("[data-id],[data-open]")) e.target.click();
+}
+
+/* ---------- start the app ---------- */
+function startApp() {
+  window.addEventListener("hashchange", onRoute);
+  document.addEventListener("submit", handleForms);
+  $("#addTop").addEventListener("click", () => openTrade());
+  $("#addBot").addEventListener("click", (e) => {
+    e.preventDefault();
+    openTrade();
+  });
+  $("#toastUndo").addEventListener("click", () => {
+    undoFn && undoFn();
+    $("#toast").style.display = "none";
+  });
+  $("#modal").addEventListener("click", (e) => {
+    if (e.target.id === "modal") closeModal();
+  });
+  $("#modal").addEventListener("input", live);
+  document.addEventListener("keydown", onKeydown);
+  document.addEventListener("input", onInput);
+  document.addEventListener("change", onChange);
+  document.addEventListener("click", onClick);
+  onRoute();
+  setTimeout(connect, 0);
+}
+startApp();
