@@ -1,111 +1,26 @@
-/* Tapeline: trade journal. Plain JavaScript, no build step. */
-const $ = (s) => document.querySelector(s);
-const esc = (s) =>
-  String(s ?? "").replace(
-    /[&<>"']/g,
-    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
-  );
-const pad = (n) => String(n).padStart(2, "0");
-const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const pd = (s) => {
-  const [y, m, d] = String(s).split("-").map(Number);
-  return new Date(y, (m || 1) - 1, d || 1);
-};
-const ls = {
-  get(k, d) {
-    try {
-      const v = localStorage.getItem(k);
-      return v == null ? d : JSON.parse(v);
-    } catch {
-      return d;
-    }
-  },
-  set(k, v) {
-    try {
-      localStorage.setItem(k, JSON.stringify(v));
-    } catch {}
-  },
-};
-const TYPES = ["Stock", "Option", "Future", "Forex", "Crypto", "ETF"];
-let currency = ls.get("tl-cur", "USD");
-const nf = () => {
-  try {
-    return new Intl.NumberFormat(undefined, {
-      style: "currency",
-      currency,
-      maximumFractionDigits: 2,
-    });
-  } catch {
-    return new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-  }
-};
-const money = (n, sign) => {
-  n = +n || 0;
-  const s = nf().format(Math.abs(n));
-  return (n < 0 ? "−" : sign && n > 0 ? "+" : "") + s;
-};
-const compact = (n) => {
-  n = +n || 0;
-  let s;
-  try {
-    s = new Intl.NumberFormat(undefined, {
-      style: "currency",
-      currency,
-      notation: "compact",
-      maximumFractionDigits: Math.abs(n) >= 1000 ? 1 : 0,
-    }).format(Math.abs(n));
-  } catch {
-    s = Math.abs(n).toFixed(0);
-  }
-  return (n < 0 ? "−" : "+") + s;
-};
-const px = (n) =>
-  n == null || n === "" || isNaN(n)
-    ? ""
-    : (+n).toLocaleString(undefined, { maximumFractionDigits: 4 });
-const cls = (n) => (n > 0 ? "up" : n < 0 ? "dn" : "");
-const fdate = (s) => {
-  const d = pd(s);
-  return d.toLocaleDateString(
-    undefined,
-    d.getFullYear() === new Date().getFullYear()
-      ? { month: "short", day: "numeric" }
-      : { month: "short", day: "numeric", year: "numeric" },
-  );
-};
-const newId = () => "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-const pnlOf = (t) =>
-  t.pnlFixed
-    ? +t.pnl || 0
-    : (+t.exit - +t.entry) * +t.qty * (+t.mult || 1) * (t.side === "Short" ? -1 : 1) -
-      (+t.fees || 0);
-const rOf = (t) => {
-  const risk = Math.abs(+t.entry - +t.stop) * +t.qty * (+t.mult || 1);
-  return t.stop && risk > 0 ? t.pnl / risk : null;
-};
-const toMin = (s) => {
-  const m = String(s || "").match(/^(\d{1,2}):(\d{2})/);
-  return m ? +m[1] * 60 + +m[2] : null;
-};
-function holdOf(t) {
-  const a = toMin(t.time),
-    b = toMin(t.exitTime);
-  if (a == null || b == null) return null;
-  let d = b - a;
-  if (t.exitDate && t.exitDate !== t.date)
-    d += Math.round((pd(t.exitDate) - pd(t.date)) / 864e5) * 1440;
-  return d >= 0 ? d : null;
-}
-const fmtHold = (m) =>
-  m < 60
-    ? m + " min"
-    : m < 1440
-      ? (m / 60).toFixed(m < 600 ? 1 : 0).replace(/\.0$/, "") + " h"
-      : Math.round(m / 1440) + " d";
-const key = (t) =>
-  [t.date, t.time || "", t.symbol, +(+t.qty).toFixed(4), +(+t.entry).toFixed(4)].join("|");
+// Tapeline starts here. This file connects clicks, typing and forms to the right screen,
+// then shows the first screen and connects to sync.
 
-/* ---------- sample trades (shown until you add your own) ---------- */
+import { ls } from "./data/local-storage.js";
+import { state } from "./data/state.js";
+import { fdate, fmtHold, holdOf, pad, pd, ymd } from "./utils/dates.js";
+import { $, esc } from "./utils/dom.js";
+import {
+  F,
+  RANGES,
+  accounts,
+  acctOf,
+  advCount,
+  all,
+  inDates,
+  match,
+  showingSamples,
+  view,
+} from "./utils/filters.js";
+import { cls, compact, money, px } from "./utils/money.js";
+import { buckets, groupBy, nice, stats } from "./utils/stats.js";
+import { TYPES, key, newId, pnlOf, rOf } from "./utils/trade-math.js";
+
 function makeSamples() {
   let s = 11;
   const r = () => (s = (s * 16807) % 2147483647) / 2147483647;
@@ -179,9 +94,9 @@ function makeSamples() {
   }
   return out;
 }
-const SAMPLES = makeSamples();
 
-/* ---------- storage: Supabase sync when signed in, else this device ---------- */
+export const SAMPLES = makeSamples();
+
 const CFG = {
   url: (ls.get("tl-sb-url", "") || (window.TAPELINE_CONFIG || {}).supabaseUrl || "").replace(
     /\/+$/,
@@ -189,36 +104,48 @@ const CFG = {
   ),
   key: ls.get("tl-sb-key", "") || (window.TAPELINE_CONFIG || {}).supabaseAnonKey || "",
 };
-let trades = [];
+
 let journal = ls.get("tl-journal", {});
+
 let suggestions = ls.get("tl-sugg", []);
-let sb = null,
-  uid = null,
-  userEmail = "",
-  chan = null,
-  recovery = false;
+
+let sb = null;
+
+let uid = null;
+
+let userEmail = "";
+
+let chan = null;
+
+let recovery = false;
+
 const chartCache = {};
+
 let mode = "connecting";
-let hideSamples = ls.get("tl-hide-samples", false);
+
 const imgURL = {};
+
 function setSync(m, txt) {
   mode = m;
   const el = $("#sync");
   el.className = "sync " + (m === "cloud" ? "ok" : m === "local" ? "" : "warn");
   el.querySelector("span").textContent = txt;
 }
+
 function useLocal(msg) {
   if (chan && sb) {
     sb.removeChannel(chan);
     chan = null;
   }
-  trades = ls.get("tl-trades", []);
+  state.trades = ls.get("tl-trades", []);
   journal = ls.get("tl-journal", {});
   suggestions = ls.get("tl-sugg", []);
   setSync("local", msg || "Saved on this device");
   render();
 }
+
 const cloud = () => mode === "cloud" && sb && uid;
+
 async function connect() {
   if (!CFG.url || !CFG.key) {
     useLocal();
@@ -250,6 +177,7 @@ async function connect() {
     useLocal("Sync unavailable: saving on this device");
   }
 }
+
 async function selectAll(table, cols) {
   const out = [];
   for (let from = 0; ; from += 1000) {
@@ -263,6 +191,7 @@ async function selectAll(table, cols) {
   }
   return out;
 }
+
 async function startSync() {
   if (chan) {
     sb.removeChannel(chan);
@@ -280,7 +209,7 @@ async function startSync() {
       sb.from("suggestions").select("*").order("created_at", { ascending: false }).limit(300),
     ]);
     if (sg.error) throw sg.error;
-    trades = tr.map((r) => ({ ...r.data, id: r.id }));
+    state.trades = tr.map((r) => ({ ...r.data, id: r.id }));
     journal = {};
     jr.forEach((r) => {
       if (r.text) journal[r.date] = r.text;
@@ -288,7 +217,7 @@ async function startSync() {
     suggestions = sg.data || [];
     mode = "cloud";
     setSync("cloud", "Synced");
-    const have = new Set(trades.map((t) => t.id)),
+    const have = new Set(state.trades.map((t) => t.id)),
       move = ls.get("tl-trades", []).filter((t) => !have.has(t.id));
     if (move.length) {
       await bulkPut(move);
@@ -303,8 +232,8 @@ async function startSync() {
       .channel("tl-" + uid)
       .on("postgres_changes", { event: "*", schema: "public", table: "trades", filter: f }, (p) => {
         const id = (p.new && p.new.id) || (p.old && p.old.id);
-        trades = trades.filter((t) => t.id !== id);
-        if (p.eventType !== "DELETE") trades.push({ ...p.new.data, id });
+        state.trades = state.trades.filter((t) => t.id !== id);
+        if (p.eventType !== "DELETE") state.trades.push({ ...p.new.data, id });
         render();
       })
       .on(
@@ -337,11 +266,13 @@ async function startSync() {
     toast("Could not reach your sync database: " + ((e && e.message) || "unknown error"));
   }
 }
+
 function localUpsert(c) {
-  const i = trades.findIndex((x) => x.id === c.id);
-  if (i >= 0) trades[i] = c;
-  else trades.push(c);
+  const i = state.trades.findIndex((x) => x.id === c.id);
+  if (i >= 0) state.trades[i] = c;
+  else state.trades.push(c);
 }
+
 const clean = (t) => {
   const c = { ...t };
   delete c.sample;
@@ -350,6 +281,7 @@ const clean = (t) => {
   c.updated = Date.now();
   return c;
 };
+
 async function put(t) {
   const c = clean(t);
   if (cloud()) {
@@ -364,19 +296,21 @@ async function put(t) {
     render();
   } else {
     localUpsert(c);
-    ls.set("tl-trades", trades);
+    ls.set("tl-trades", state.trades);
     render();
   }
 }
+
 async function del(id) {
   if (cloud()) {
     const { error } = await sb.from("trades").delete().eq("id", id);
     if (error) throw error;
   }
-  trades = trades.filter((t) => t.id !== id);
-  if (!cloud()) ls.set("tl-trades", trades);
+  state.trades = state.trades.filter((t) => t.id !== id);
+  if (!cloud()) ls.set("tl-trades", state.trades);
   render();
 }
+
 async function bulkPut(list, onp) {
   const cs = list.map(clean);
   if (cloud()) {
@@ -395,10 +329,11 @@ async function bulkPut(list, onp) {
     return;
   }
   cs.forEach(localUpsert);
-  ls.set("tl-trades", trades);
+  ls.set("tl-trades", state.trades);
   onp && onp(cs.length);
   render();
 }
+
 async function bulkDel(ids, onp) {
   if (cloud()) {
     for (let i = 0; i < ids.length; i += 200) {
@@ -411,10 +346,11 @@ async function bulkDel(ids, onp) {
     }
   }
   const s = new Set(ids);
-  trades = trades.filter((t) => !s.has(t.id));
-  if (!cloud()) ls.set("tl-trades", trades);
+  state.trades = state.trades.filter((t) => !s.has(t.id));
+  if (!cloud()) ls.set("tl-trades", state.trades);
   render();
 }
+
 async function putJournal(date, text) {
   if (cloud()) {
     const r = text.trim()
@@ -431,6 +367,7 @@ async function putJournal(date, text) {
   else delete journal[date];
   if (!cloud()) ls.set("tl-journal", journal);
 }
+
 async function addSuggestion(s) {
   const row = {
     source: s.source || "AI",
@@ -454,6 +391,7 @@ async function addSuggestion(s) {
   }
   render();
 }
+
 async function setSuggestion(id, status) {
   const s = suggestions.find((x) => x.id === id);
   if (!s) return;
@@ -464,8 +402,10 @@ async function setSuggestion(id, status) {
   } else ls.set("tl-sugg", suggestions);
   render();
 }
+
 /* screenshots live in a private storage bucket; pages show short-lived signed links */
 const canUpload = () => !!cloud();
+
 async function uploadImage(file) {
   const ext =
       (file.name.split(".").pop() || "png").toLowerCase().replace(/[^a-z0-9]/g, "") || "png",
@@ -476,9 +416,11 @@ async function uploadImage(file) {
   if (error) throw error;
   return path;
 }
+
 async function deleteImage(path) {
   if (cloud()) await sb.storage.from("screenshots").remove([path]);
 }
+
 async function resolveImgs() {
   if (!sb || !uid) return;
   const els = [...document.querySelectorAll("img[data-img]")].filter((i) => !i.getAttribute("src"));
@@ -495,157 +437,22 @@ async function resolveImgs() {
   });
 }
 
-/* ---------- filters & stats ---------- */
-const F = {
-  range: "all",
-  q: "",
-  side: "",
-  res: "",
-  acct: "",
-  from: "",
-  to: "",
-  tag: "",
-  type: "",
-  hmin: "",
-  hmax: "",
-};
-let moreF = false;
-const advCount = () =>
-  ["from", "to", "tag", "type", "hmin", "hmax"].filter((k) => F[k] !== "").length;
-const acctOf = (t) => t.account || "Main";
-const accounts = () => [...new Set(all().map(acctOf))].sort();
-const RANGES = [
-  ["all", "All time"],
-  ["7d", "Last 7 days"],
-  ["30d", "Last 30 days"],
-  ["90d", "Last 90 days"],
-  ["month", "This month"],
-  ["ytd", "This year"],
-];
-const showingSamples = () => !trades.length && !hideSamples;
-const all = () =>
-  (trades.length ? trades : hideSamples ? [] : SAMPLES)
-    .slice()
-    .sort((a, b) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
-function since() {
-  const n = new Date(),
-    r = F.range;
-  if (r === "all") return "";
-  const d = new Date(n);
-  if (r === "7d") d.setDate(n.getDate() - 6);
-  if (r === "30d") d.setDate(n.getDate() - 29);
-  if (r === "90d") d.setDate(n.getDate() - 89);
-  if (r === "month") d.setDate(1);
-  if (r === "ytd") {
-    d.setMonth(0);
-    d.setDate(1);
-  }
-  return ymd(d);
-}
-function match(t) {
-  const q = F.q.trim().toLowerCase();
-  if (
-    q &&
-    !(
-      t.symbol.toLowerCase().includes(q) ||
-      (t.tags || []).some((g) => g.toLowerCase().includes(q)) ||
-      (t.notes || "").toLowerCase().includes(q)
-    )
-  )
-    return false;
-  if (F.side && t.side !== F.side) return false;
-  if (F.tag && !(t.tags || []).includes(F.tag)) return false;
-  if (F.type && (t.type || "Stock") !== F.type) return false;
-  if (F.hmin !== "" || F.hmax !== "") {
-    const h = holdOf(t);
-    if (h == null || (F.hmin !== "" && h < +F.hmin) || (F.hmax !== "" && h > +F.hmax)) return false;
-  }
-  if (F.acct && acctOf(t) !== F.acct) return false;
-  if (F.res === "win" && !(t.pnl > 0)) return false;
-  if (F.res === "loss" && !(t.pnl < 0)) return false;
-  return true;
-}
-const inDates = (d) => {
-  const s = since();
-  return (!s || d >= s) && (!F.from || d >= F.from) && (!F.to || d <= F.to);
-};
-const view = () => all().filter((t) => inDates(t.date) && match(t));
-function stats(list) {
-  const w = list.filter((t) => t.pnl > 0),
-    l = list.filter((t) => t.pnl < 0);
-  const gw = w.reduce((a, t) => a + t.pnl, 0),
-    gl = l.reduce((a, t) => a + t.pnl, 0),
-    net = gw + gl;
-  let c = 0,
-    peak = 0,
-    dd = 0;
-  list.forEach((t) => {
-    c += t.pnl;
-    peak = Math.max(peak, c);
-    dd = Math.min(dd, c - peak);
-  });
-  const rs = list.map(rOf).filter((x) => x != null);
-  return {
-    n: list.length,
-    net,
-    gw,
-    gl,
-    wins: w.length,
-    losses: l.length,
-    wr: list.length ? w.length / list.length : 0,
-    pf: gl ? gw / -gl : gw ? Infinity : 0,
-    aw: w.length ? gw / w.length : 0,
-    al: l.length ? gl / l.length : 0,
-    exp: list.length ? net / list.length : 0,
-    dd,
-    avgR: rs.length ? rs.reduce((a, b) => a + b, 0) / rs.length : null,
-    best: Math.max(0, ...list.map((t) => t.pnl)),
-    worst: Math.min(0, ...list.map((t) => t.pnl)),
-  };
-}
-function groupBy(list, fn) {
-  const m = new Map();
-  list.forEach((t) => {
-    [].concat(fn(t)).forEach((k) => {
-      if (k == null || k === "") return;
-      const g = m.get(k) || { k, n: 0, net: 0, w: 0 };
-      g.n++;
-      g.net += t.pnl;
-      if (t.pnl > 0) g.w++;
-      m.set(k, g);
-    });
-  });
-  return [...m.values()];
-}
-function nice(lo, hi, n) {
-  if (hi === lo) {
-    hi += 1;
-    lo -= 1;
-  }
-  const raw = (hi - lo) / n,
-    p = 10 ** Math.floor(Math.log10(raw)),
-    f = raw / p,
-    st = (f < 1.5 ? 1 : f < 3 ? 2 : f < 7 ? 5 : 10) * p;
-  const out = [];
-  for (let v = Math.floor(lo / st) * st; v <= Math.ceil(hi / st) * st + st / 2; v += st)
-    out.push(+v.toFixed(10));
-  return out;
-}
-
-/* ---------- charts ---------- */
 const charts = new Map();
+
 const chartRO = new ResizeObserver((es) =>
   es.forEach((e) => {
     const f = charts.get(e.target);
     f && f(e.target);
   }),
 );
+
 function mount() {
   chartRO.disconnect();
   document.querySelectorAll("svg[data-chart]").forEach((s) => {
     if (charts.has(s)) chartRO.observe(s);
   });
 }
+
 function eqChart(list) {
   return (s) => {
     const W = s.clientWidth,
@@ -686,6 +493,7 @@ function eqChart(list) {
   <circle cx="${ex}" cy="${ey}" r="4.5" fill="var(--ink)"/>${xl}`;
   };
 }
+
 function dayChart(days) {
   return (s) => {
     const W = s.clientWidth,
@@ -723,6 +531,7 @@ function dayChart(days) {
       xl;
   };
 }
+
 const divBars = (rows, fmtK) => {
   const mx = Math.max(1, ...rows.map((r) => Math.abs(r.net)));
   return rows.length
@@ -730,21 +539,32 @@ const divBars = (rows, fmtK) => {
     : '<p class="note">No trades in this view.</p>';
 };
 
-/* ---------- views ---------- */
-let route = "dashboard",
-  page = 100,
-  calY = null,
-  calM = null,
-  selDay = "",
-  detailId = null,
-  jPage = 10,
-  repTab = "overview",
-  chartErr = "";
+let route = "dashboard";
+
+let page = 100;
+
+let calY = null;
+
+let calM = null;
+
+let selDay = "";
+
+let detailId = null;
+
+let jPage = 10;
+
+let repTab = "overview";
+
+let chartErr = "";
+
 const CMP = { a: "side:Long", b: "side:Short" };
+
 const head = (t, sub) =>
   `<div class="phead"><h1>${esc(t)}</h1><span class="note">${sub}</span></div>`;
+
 const noteBox = (d) =>
   `<div class="fld" style="margin-top:10px"><label for="note-${d}">Journal for this day</label><textarea class="jnote" id="note-${d}" data-date="${d}" style="min-height:110px" placeholder="Market conditions, your mood and focus, what went well, what to fix tomorrow">${esc(journal[d] || "")}</textarea><p class="note" id="ns-${d}" style="margin:4px 0 0">${journal[d] ? "Saved" : "Saves as you type"}</p></div>`;
+
 function filtersHTML() {
   return `<div class="filters">
 <select id="fRange" aria-label="Date range">${RANGES.map(([v, l]) => `<option value="${v}"${F.range === v ? " selected" : ""}>${l}</option>`).join("")}</select>
@@ -758,9 +578,9 @@ ${
     : ""
 }
 <select id="fRes" aria-label="Result"><option value="">Wins and losses</option><option value="win"${F.res === "win" ? " selected" : ""}>Winners</option><option value="loss"${F.res === "loss" ? " selected" : ""}>Losers</option></select>
-<button class="btn" type="button" data-act="more-f" aria-expanded="${moreF}">More filters${advCount() ? ` (${advCount()})` : ""}</button>
+<button class="btn" type="button" data-act="more-f" aria-expanded="${state.moreF}">More filters${advCount() ? ` (${advCount()})` : ""}</button>
 </div>${
-    moreF
+    state.moreF
       ? `<div class="fpanel">
 <div><label for="fFrom">From</label><input id="fFrom" type="date" value="${esc(F.from)}"></div>
 <div><label for="fTo">To</label><input id="fTo" type="date" value="${esc(F.to)}"></div>
@@ -777,10 +597,12 @@ ${
       : ""
   }`;
 }
+
 const sampleBar = () =>
   showingSamples()
     ? `<div class="sample"><span>You're looking at sample trades. Add or import your own and they disappear.</span><span><button type="button" data-act="hide-samples">Hide samples</button></span></div>`
     : "";
+
 function dashboard() {
   const list = view(),
     S = stats(list);
@@ -840,6 +662,7 @@ function dashboard() {
   });
   return html;
 }
+
 function tradesView() {
   const list = view().reverse(),
     S = stats(list),
@@ -861,6 +684,7 @@ function tradesView() {
       : `<div class="card empty">No trades match these filters.</div>`)
   );
 }
+
 function calendarView() {
   const list = all().filter(match);
   if (calY == null) {
@@ -916,7 +740,6 @@ ${noteBox(selDay)}</div>`
   );
 }
 
-/* ---------- reports ---------- */
 const MROWS = [
   ["Trades", (S) => String(S.n)],
   ["Net P&L", (S) => money(S.net, 1), (S) => S.net],
@@ -926,26 +749,14 @@ const MROWS = [
   ["Average win", (S) => (S.wins ? money(S.aw) : "–")],
   ["Average loss", (S) => (S.losses ? money(S.al) : "–")],
 ];
+
 function cmpTable(title, a, b, la, lb, extra) {
   const A = stats(a),
     B = stats(b);
   const rows = (extra || []).concat(MROWS);
   return `<div class="card"><h3>${esc(title)}</h3><div class="scroll"><table><thead><tr><th></th><th class="num">${esc(la)}</th><th class="num">${esc(lb)}</th></tr></thead><tbody>${rows.map(([l, f, c]) => `<tr><td>${esc(l)}</td><td class="num ${c ? cls(c(A)) : ""}">${esc(f(A, a))}</td><td class="num ${c ? cls(c(B)) : ""}">${esc(f(B, b))}</td></tr>`).join("")}</tbody></table></div></div>`;
 }
-function buckets(list, val, defs) {
-  return defs.map(([k, lo, hi]) => {
-    const ts = list.filter((t) => {
-      const v = val(t);
-      return v != null && v >= lo && v < hi;
-    });
-    return {
-      k,
-      n: ts.length,
-      w: ts.filter((t) => t.pnl > 0).length,
-      net: ts.reduce((x, t) => x + t.pnl, 0),
-    };
-  });
-}
+
 function vbarChart(rows, val, fmt, colorFn) {
   return (s) => {
     const W = s.clientWidth,
@@ -977,14 +788,17 @@ function vbarChart(rows, val, fmt, colorFn) {
         : "");
   };
 }
+
 const bt = (rows, label) => {
   const mx = Math.max(1, ...rows.map((r) => r.n));
   return rows.length
     ? `<div class="scroll"><table><thead><tr><th>${label}</th><th class="num">Trades</th><th style="width:26%"></th><th class="num">Win %</th><th class="num">Net</th></tr></thead><tbody>${rows.map((r) => `<tr><td style="white-space:nowrap">${esc(r.k)}</td><td class="num">${r.n}</td><td><span class="cbar" style="width:${((r.n / mx) * 100).toFixed(0)}%;background:var(--${r.net >= 0 ? "up" : "dn"})"></span></td><td class="num">${r.n ? Math.round((r.w / r.n) * 100) + "%" : "–"}</td><td class="num ${cls(r.net)}">${esc(money(r.net, 1))}</td></tr>`).join("")}</tbody></table></div>`
     : '<p class="note">No trades in this view.</p>';
 };
+
 const figs = (items) =>
   `<div class="figs">${items.map(([l, v, c]) => `<div><span>${esc(l)}</span><b class="${c == null ? "" : cls(c)}">${esc(v)}</b></div>`).join("")}</div>`;
+
 const RTABS = [
   ["overview", "Overview"],
   ["detailed", "Detailed"],
@@ -994,6 +808,7 @@ const RTABS = [
   ["risk", "Risk"],
   ["exits", "Exits"],
 ];
+
 function cmpOptions() {
   const o = [
     ["all", "All trades"],
@@ -1018,6 +833,7 @@ function cmpOptions() {
     );
   return o;
 }
+
 function cmpFilter(k) {
   const [t, ...r] = k.split(":"),
     v = r.join(":");
@@ -1033,6 +849,7 @@ function cmpFilter(k) {
             ? (x) => x.date.startsWith(v)
             : () => true;
 }
+
 function reportsView() {
   const list = view();
   const top =
@@ -1448,7 +1265,6 @@ function exitsReport(list, days, S, later) {
   return body;
 }
 
-/* ---------- journal (one card per day) ---------- */
 function miniDay(ts) {
   return (s) => {
     const W = s.clientWidth,
@@ -1468,6 +1284,7 @@ function miniDay(ts) {
     s.innerHTML = `<line x1="0" x2="${W}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--mute)" stroke-dasharray="3 3"/><path d="${pts.map((v, i) => (i ? "L" : "M") + X(i).toFixed(1) + "," + Y(v).toFixed(1)).join("")}" fill="none" stroke="var(--${c >= 0 ? "up" : "dn"})" stroke-width="2.4" stroke-linejoin="round"/>${pts.map((v, i) => (i ? `<circle cx="${X(i)}" cy="${Y(v)}" r="3" fill="var(--${o[i - 1].pnl >= 0 ? "up" : "dn"})"/>` : "")).join("")}`;
   };
 }
+
 function journalView() {
   const list = view(),
     today = ymd(new Date());
@@ -1512,7 +1329,6 @@ ${noteBox(g.k)}</article>`;
   return html;
 }
 
-/* ---------- trade detail ---------- */
 function detailView() {
   const t = all().find((x) => x.id === detailId),
     lst = view(),
@@ -1568,6 +1384,7 @@ function detailView() {
 <div class="card"><h3>Notes</h3>${t.notes ? `<p style="white-space:pre-wrap;margin-top:0">${esc(t.notes)}</p>` : '<p class="note" style="margin-top:0">No notes yet.</p>'}<h3>Tags</h3><p style="margin-top:0">${(t.tags || []).map((g) => `<span class="tag">${esc(g)}</span>`).join("") || '<span class="note">No tags.</span>'}</p><h3>Screenshots</h3>${thumbsHTML(t, true)}<h3 style="margin-top:16px">Journal for this day</h3>${journal[t.date] ? `<p style="white-space:pre-wrap;margin-top:0">${esc(journal[t.date])}</p>` : '<p class="note" style="margin-top:0">No entry. Write one on the Journal page.</p>'}</div></div>
 <div class="card" style="margin-top:20px"><h3>Executions</h3><div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Time</th><th>Action</th><th class="num">Quantity</th><th class="num">Price</th></tr></thead><tbody>${fills.map((f) => `<tr><td data-l="Date">${esc(fdate(f.d))}</td><td data-l="Time">${esc(f.t || "")}</td><td data-l="Action">${f.s === "B" ? "Buy" : "Sell"}</td><td data-l="Quantity" class="num">${esc(px(f.q))}</td><td data-l="Price" class="num">${esc(px(f.p))}</td></tr>`).join("")}</tbody></table></div>${t.fills && t.fills.length ? "" : '<p class="note" style="margin:8px 0 0">Entered by hand, so the entry and exit are shown as single fills.</p>'}</div>`;
 }
+
 async function loadChart(t) {
   const btn = $("#lcBtn");
   if (btn) {
@@ -1644,6 +1461,7 @@ async function loadChart(t) {
   }
   if (detailId === t.id) render();
 }
+
 function candleChart(t, cc) {
   return (s) => {
     const W = s.clientWidth,
@@ -1722,6 +1540,7 @@ function candleChart(t, cc) {
       `<text x="${m.l}" y="${H - 6}">${esc(lbl(B[0].k))}</text><text x="${W - m.r}" y="${H - 6}" text-anchor="end">${esc(lbl(B[n - 1].k))}</text>`;
   };
 }
+
 function runChart(t, cc) {
   return (s) => {
     const W = s.clientWidth,
@@ -1756,7 +1575,6 @@ function runChart(t, cc) {
   };
 }
 
-/* ---------- CSV import ---------- */
 const IMP = {
   rows: null,
   head: [],
@@ -1768,6 +1586,7 @@ const IMP = {
   name: "",
   account: "Main",
 };
+
 const FIELDS = {
   fills: [
     ["date", "Date or date/time", 1],
@@ -1793,6 +1612,7 @@ const FIELDS = {
     ["notes", "Notes"],
   ],
 };
+
 const GUESS = {
   date: /date|timestamp/i,
   time: /^time$|exec.*time|fill.*time|entry.*time|open.*time|time$/i,
@@ -1808,6 +1628,7 @@ const GUESS = {
   tags: /tag|setup|strategy/i,
   notes: /note|comment|memo/i,
 };
+
 function parseCSV(text) {
   const first = text.split(/\r?\n/).find((l) => l.trim()) || "";
   const dl = [",", ";", "\t"].sort((a, b) => first.split(b).length - first.split(a).length)[0];
@@ -1848,6 +1669,7 @@ function parseCSV(text) {
     rows: rows.slice(h + 1).filter((r) => r.length >= 2),
   };
 }
+
 const num = (v) => {
   if (v == null) return NaN;
   let s = String(v).trim();
@@ -1855,6 +1677,7 @@ const num = (v) => {
   s = s.replace(/[^\d.]/g, "");
   return s ? (neg ? -1 : 1) * parseFloat(s) : NaN;
 };
+
 function parseDT(dv, tv) {
   let s = String(dv || "").trim(),
     date = "",
@@ -1880,6 +1703,7 @@ function parseDT(dv, tv) {
   }
   return { date, time };
 }
+
 const sideOf = (v) => {
   v = String(v || "")
     .trim()
@@ -1888,6 +1712,7 @@ const sideOf = (v) => {
   if (/^(s|sell|sld|sold|short|ss|sto|stc|sell to)/.test(v)) return "S";
   return null;
 };
+
 function buildImport() {
   const M = IMP.map,
     g = (r, k) => (M[k] != null && M[k] !== "" ? r[+M[k]] : undefined),
@@ -2041,10 +1866,11 @@ function buildImport() {
     });
   }
   out.forEach((t) => (t.account = IMP.account.trim() || "Main"));
-  const have = new Set(trades.map(key));
+  const have = new Set(state.trades.map(key));
   const fresh = out.filter((t) => !have.has(key(t)));
   return { list: fresh, dup: out.length - fresh.length, skipped, openLeft };
 }
+
 function importView() {
   let body = "";
   if (IMP.rows) {
@@ -2083,11 +1909,12 @@ ${
   return `<h1 style="margin-top:22px">Import and settings</h1>
 <div class="grid2" style="align-items:start"><div><div class="drop" id="drop"><b>Drop a CSV file from your broker</b><span class="note">Most brokers export a trade or execution history as CSV. Fills are grouped into round-trip trades for you.</span><label class="btn pri" for="file">Choose file</label><input id="file" type="file" accept=".csv,.txt,text/csv" hidden></div>
 <details style="margin-top:14px"><summary style="cursor:pointer;min-height:44px;display:flex;align-items:center">Or paste CSV text</summary><textarea id="paste" rows="6" placeholder="Date,Time,Symbol,Side,Qty,Price,Commission&#10;2026-12-01,09:42:10,AAPL,Buy,100,228.15,1.00&#10;2026-12-01,10:05:33,AAPL,Sell,100,230.40,1.00"></textarea><p><button class="btn" data-act="paste" type="button">Read pasted text</button></p></details></div>
-<div class="card"><h3>Back up or move your data</h3><p class="note" style="margin-top:0">${trades.length} trades in your journal. ${mode === "cloud" ? "They sync to every device where you sign in." : "They are saved in this browser only. Sign in below to sync."}</p>
-<div class="acts" style="margin-top:8px"><button class="btn" data-act="export" type="button"${trades.length ? "" : " disabled"}>Download CSV</button><button class="btn" data-act="copy" type="button"${trades.length ? "" : " disabled"}>Copy CSV</button></div>
-<div class="fld" style="margin-top:16px"><label for="cur">Currency</label><select id="cur">${["USD", "EUR", "GBP", "CAD", "AUD", "JPY", "INR", "CHF", "SGD", "HKD"].map((c) => `<option${c === currency ? " selected" : ""}>${c}</option>`).join("")}</select></div>
-<div class="acts"><button class="btn danger" data-act="wipe" type="button"${trades.length ? "" : " disabled"}>Delete all trades</button></div></div></div>${body}${settingsHTML()}`;
+<div class="card"><h3>Back up or move your data</h3><p class="note" style="margin-top:0">${state.trades.length} trades in your journal. ${mode === "cloud" ? "They sync to every device where you sign in." : "They are saved in this browser only. Sign in below to sync."}</p>
+<div class="acts" style="margin-top:8px"><button class="btn" data-act="export" type="button"${state.trades.length ? "" : " disabled"}>Download CSV</button><button class="btn" data-act="copy" type="button"${state.trades.length ? "" : " disabled"}>Copy CSV</button></div>
+<div class="fld" style="margin-top:16px"><label for="cur">Currency</label><select id="cur">${["USD", "EUR", "GBP", "CAD", "AUD", "JPY", "INR", "CHF", "SGD", "HKD"].map((c) => `<option${c === state.currency ? " selected" : ""}>${c}</option>`).join("")}</select></div>
+<div class="acts"><button class="btn danger" data-act="wipe" type="button"${state.trades.length ? "" : " disabled"}>Delete all trades</button></div></div></div>${body}${settingsHTML()}`;
 }
+
 function loadCSV(text, name) {
   const p = parseCSV(text);
   if (!p.head.length) {
@@ -2104,6 +1931,7 @@ function loadCSV(text, name) {
   guessMap();
   render();
 }
+
 function guessMap() {
   IMP.map = {};
   const used = new Set();
@@ -2120,6 +1948,7 @@ function guessMap() {
     }
   });
 }
+
 function toCSV() {
   const cols = [
     "date",
@@ -2148,8 +1977,8 @@ function toCSV() {
   return [cols.join(","), ...all().map((t) => cols.map((c) => q(t[c])).join(","))].join("\n");
 }
 
-/* ---------- trade form ---------- */
 let editing = null;
+
 function openTrade(t, presetDay) {
   const isNew = !t;
   const s = t && t.sample;
@@ -2216,6 +2045,7 @@ ${e.pnlFixed ? '<p class="note">P&amp;L was calculated from your imported fills.
     if (isNew && f && matchMedia("(min-width:761px)").matches) f.focus();
   }, 30);
 }
+
 function thumbsHTML(e, ro) {
   const imgs = (e.images || [])
     .map(
@@ -2234,6 +2064,7 @@ function thumbsHTML(e, ro) {
     (ro && !imgs ? '<p class="note" style="margin:0">None.</p>' : "")
   );
 }
+
 async function addImages(files) {
   for (const f of files) {
     if (f.size > 20 * 1024 * 1024) {
@@ -2262,6 +2093,7 @@ async function addImages(files) {
     }
   }
 }
+
 function readForm() {
   const v = (id) => $("#f-" + id).value;
   const e = {
@@ -2299,6 +2131,7 @@ function readForm() {
     delete e.pnlFixed;
   return e;
 }
+
 function live() {
   if (!$("#f-date")) return;
   const e = readForm(),
@@ -2314,12 +2147,16 @@ function live() {
     ? `${e.side} ${px(e.qty)} ${e.symbol || ""}${r != null ? ` · ${r.toFixed(2)}R` : ""}${hd != null ? ` · held ${fmtHold(hd)}` : ""}${e.fees ? ` · after ${money(e.fees)} fees` : ""}`
     : "Fill in quantity, entry and exit to see P&L";
 }
+
 function closeModal() {
   $("#modal").classList.remove("open");
   editing = null;
 }
-let undoFn = null,
-  toastT = 0;
+
+let undoFn = null;
+
+let toastT = 0;
+
 function toast(msg, undo) {
   $("#toastMsg").textContent = msg;
   undoFn = undo || null;
@@ -2332,17 +2169,22 @@ function toast(msg, undo) {
   }, 6000);
 }
 
-/* ---------- AI coach: inbox from connected AIs + in-app chat with your own key ---------- */
-let coachMsgs = [],
-  coachBusy = false,
-  coachDraft = "",
-  newToken = null,
-  tokens = null;
+let coachMsgs = [];
+
+let coachBusy = false;
+
+let coachDraft = "";
+
+let newToken = null;
+
+let tokens = null;
+
 const AI_MODELS = [
   ["claude-opus-5-5", "Claude Opus 5.5 (default)"],
   ["claude-sonnet-5-5", "Claude Sonnet 5.5"],
   ["claude-haiku-5-5", "Claude Haiku 5.5"],
 ];
+
 function journalContext() {
   const list = all(),
     S = stats(list),
@@ -2362,12 +2204,14 @@ function journalContext() {
     .sort()
     .slice(-20)
     .map((d) => `${d}: ${journal[d].replace(/\s+/g, " ").slice(0, 500)}`);
-  return `Currency: ${currency}. ${showingSamples() ? "NOTE: these are sample trades, not the trader's real ones.\n" : ""}Overall: ${S.n} trades over ${days.length} days, net ${S.net.toFixed(2)}, win rate ${Math.round(S.wr * 100)}%, profit factor ${S.pf === Infinity ? "inf" : S.pf.toFixed(2)}, avg win ${S.aw.toFixed(2)}, avg loss ${S.al.toFixed(2)}, max drawdown ${S.dd.toFixed(2)}${S.avgR != null ? `, avg R ${S.avgR.toFixed(2)}` : ""}.
+  return `Currency: ${state.currency}. ${showingSamples() ? "NOTE: these are sample trades, not the trader's real ones.\n" : ""}Overall: ${S.n} trades over ${days.length} days, net ${S.net.toFixed(2)}, win rate ${Math.round(S.wr * 100)}%, profit factor ${S.pf === Infinity ? "inf" : S.pf.toFixed(2)}, avg win ${S.aw.toFixed(2)}, avg loss ${S.al.toFixed(2)}, max drawdown ${S.dd.toFixed(2)}${S.avgR != null ? `, avg R ${S.avgR.toFixed(2)}` : ""}.
 Tags:\n${tags.join("\n") || "none"}
 Most recent trades (oldest first):\n${recent.join("\n") || "none"}
 Journal entries:\n${jr.join("\n") || "none"}`;
 }
+
 const COACH_SYSTEM = `You are a trading-journal coach inside the Tapeline app. You review the trader's own logged trades and journal and help them improve their process: risk management, setup selection, discipline, timing and review habits. Be specific: point to dates, symbols, tags and numbers from the data. Keep answers short and practical, using a few bullet points where useful. Do not recommend specific securities to buy or sell or predict prices; focus on the trader's behaviour and statistics. If the data is too thin to say something, say so.`;
+
 async function askCoach(q) {
   const key = ls.get("tl-ai-key", "");
   if (!key) {
@@ -2427,6 +2271,7 @@ async function askCoach(q) {
   coachBusy = false;
   render();
 }
+
 function coachView() {
   const open = suggestions.filter((s) => s.status === "new" || s.status === "read"),
     done = suggestions.filter((s) => s.status === "done" || s.status === "dismissed");
@@ -2452,11 +2297,11 @@ ${hasKey ? "" : '<p class="sample" style="margin-top:0">Add your Anthropic API k
   );
 }
 
-/* ---------- settings ---------- */
 async function sha256(s) {
   const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
   return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
 }
+
 async function loadTokens() {
   if (!cloud()) {
     tokens = [];
@@ -2469,6 +2314,7 @@ async function loadTokens() {
   tokens = data || [];
   render();
 }
+
 function settingsHTML() {
   const mcpUrl = CFG.url ? CFG.url + "/functions/v1/mcp" : "";
   if (cloud() && tokens === null) loadTokens();
@@ -2495,6 +2341,7 @@ ${(tokens || []).length ? `<div class="scroll" style="margin-top:12px"><table><t
 <div class="card"><h3>Price charts</h3><p class="note" style="margin-top:0">Optional. A free key from alphavantage.co gives daily charts on each trade. Intraday charts need their paid plan.</p><form id="avForm"><div class="fld"><label for="avKey">Alpha Vantage key</label><input id="avKey" type="password" autocomplete="off" value="${esc(ls.get("tl-av-key", ""))}" ${inp}></div><div class="acts"><button class="btn pri" type="submit">Save</button></div></form></div>
 <div class="card"><h3>Sync database</h3><p class="note" style="margin-top:0">Your Supabase project. Usually filled in for you by the app's config file.</p><form id="sbForm"><div class="fld"><label for="sbUrl">Project URL</label><input id="sbUrl" value="${esc(CFG.url)}" placeholder="https://xxxx.supabase.co" ${inp}></div><div class="fld" style="margin-top:10px"><label for="sbKey">Public (anon) key</label><input id="sbKey" value="${esc(CFG.key)}" ${inp}></div><div class="acts"><button class="btn pri" type="submit">Save and reconnect</button></div></form></div></div>`;
 }
+
 // The coach page's question box.
 function submitCoachForm(f) {
   if (f.id === "coachForm") {
@@ -2505,6 +2352,7 @@ function submitCoachForm(f) {
     }
   }
 }
+
 // The forms in the Settings section: sign in, new password, AI keys, sync database.
 async function submitSettingsForm(f, e) {
   if (f.id === "authForm") {
@@ -2565,6 +2413,7 @@ async function submitSettingsForm(f, e) {
     location.reload();
   }
 }
+
 // Every form in the app is sent through here.
 async function handleForms(e) {
   const f = e.target;
@@ -2578,7 +2427,6 @@ async function handleForms(e) {
   }
 }
 
-/* ---------- render & events ---------- */
 function render() {
   const app = $("#app");
   const focusId = document.activeElement && document.activeElement.id,
@@ -2635,6 +2483,7 @@ function render() {
     });
   }
 }
+
 function onRoute() {
   const h = location.hash.slice(1);
   if (h === "add") {
@@ -2651,23 +2500,28 @@ function onRoute() {
   render();
   window.scrollTo(0, 0);
 }
-/* ---------- events: typing ---------- */
-let qT = 0,
-  nT = 0;
+
+let qT = 0;
+
+let nT = 0;
+
 // Redraw the screen after a short pause, so typing stays smooth.
 function renderSoon(ms) {
   clearTimeout(qT);
   qT = setTimeout(render, ms);
 }
+
 function onCoachInput(t) {
   if (t.id === "coachIn") coachDraft = t.value;
 }
+
 function onFilterInput(t) {
   if (t.id === "fQ") {
     F.q = t.value;
     renderSoon(180);
   }
 }
+
 function onJournalNoteInput(t) {
   if (t.classList.contains("jnote")) {
     const day = t.dataset.date,
@@ -2686,12 +2540,14 @@ function onJournalNoteInput(t) {
     }, 700);
   }
 }
+
 function onHoldFilterInput(t) {
   if (["fHmin", "fHmax"].includes(t.id)) {
     F[t.id === "fHmin" ? "hmin" : "hmax"] = t.value;
     renderSoon(400);
   }
 }
+
 function onImportInput(t) {
   if (t.id === "i-acct") {
     IMP.account = t.value;
@@ -2702,6 +2558,7 @@ function onImportInput(t) {
     renderSoon(400);
   }
 }
+
 function onInput(e) {
   const t = e.target;
   onCoachInput(t);
@@ -2711,7 +2568,6 @@ function onInput(e) {
   onImportInput(t);
 }
 
-/* ---------- events: dropdowns and file pickers ---------- */
 function onFilterChange(t) {
   if (t.id === "fRange") {
     F.range = t.value;
@@ -2746,6 +2602,7 @@ function onFilterChange(t) {
     render();
   }
 }
+
 function onCompareChange(t) {
   if (t.id === "cA") {
     CMP.a = t.value;
@@ -2756,6 +2613,7 @@ function onCompareChange(t) {
     render();
   }
 }
+
 function onImportChange(t) {
   if (t.dataset.map) {
     IMP.map[t.dataset.map] = t.value;
@@ -2767,23 +2625,27 @@ function onImportChange(t) {
     render();
   }
 }
+
 function onCurrencyChange(t) {
   if (t.id === "cur") {
-    currency = t.value;
-    ls.set("tl-cur", currency);
+    state.currency = t.value;
+    ls.set("tl-cur", state.currency);
     render();
   }
 }
+
 function onScreenshotPick(t) {
   if (t.id === "f-img" && t.files.length) {
     addImages([...t.files]);
   }
 }
+
 async function onCsvFilePick(t) {
   if (t.id === "file" && t.files[0]) {
     loadCSV(await t.files[0].text(), t.files[0].name);
   }
 }
+
 async function onChange(e) {
   const t = e.target;
   onFilterChange(t);
@@ -2794,7 +2656,6 @@ async function onChange(e) {
   await onCsvFilePick(t);
 }
 
-/* ---------- events: clicks on special items (each returns true when it handled the click) ---------- */
 function lightboxClick(e) {
   const lbi = e.target.closest("[data-lb]");
   if (lbi) {
@@ -2808,6 +2669,7 @@ function lightboxClick(e) {
   }
   return false;
 }
+
 function openTradeClick(e) {
   const o = e.target.closest("[data-open],tr[data-id]");
   if (o && !e.target.closest("#modal")) {
@@ -2818,6 +2680,7 @@ function openTradeClick(e) {
   }
   return false;
 }
+
 function reportsClick(e) {
   const mo = e.target.closest("tr[data-month]");
   if (mo) {
@@ -2825,14 +2688,14 @@ function reportsClick(e) {
     F.from = m + "-01";
     F.to = m + "-31";
     F.range = "all";
-    moreF = true;
+    state.moreF = true;
     render();
     return true;
   }
   const tg = e.target.closest("tr[data-tagrow]");
   if (tg) {
     F.tag = tg.dataset.tagrow;
-    moreF = true;
+    state.moreF = true;
     location.hash = "#trades";
     return true;
   }
@@ -2844,6 +2707,7 @@ function reportsClick(e) {
   }
   return false;
 }
+
 function calendarDayClick(e) {
   const dd = e.target.closest("[data-day]");
   if (dd) {
@@ -2853,6 +2717,7 @@ function calendarDayClick(e) {
   }
   return false;
 }
+
 function importModeClick(e) {
   const md = e.target.closest("[data-mode]");
   if (md) {
@@ -2863,6 +2728,7 @@ function importModeClick(e) {
   }
   return false;
 }
+
 function coachClick(e) {
   const qq = e.target.closest("[data-q]");
   if (qq && !coachBusy) {
@@ -2876,12 +2742,14 @@ function coachClick(e) {
   }
   return false;
 }
+
 async function revokeToken(id) {
   const { error } = await sb.from("api_tokens").update({ revoked: true }).eq("id", id);
   if (error) toast(error.message);
   tokens = null;
   loadTokens();
 }
+
 async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
@@ -2890,6 +2758,7 @@ async function copyText(text) {
     toast("Copy was blocked. Select the text and copy it by hand.");
   }
 }
+
 function settingsClick(e) {
   const rv = e.target.closest("[data-revoke]");
   if (rv) {
@@ -2904,7 +2773,6 @@ function settingsClick(e) {
   return false;
 }
 
-/* ---------- events: buttons with data-act="..." ---------- */
 async function coachActions(a, b) {
   if (a === "save-coach") {
     const m = coachMsgs[+b.dataset.i],
@@ -2925,6 +2793,7 @@ async function coachActions(a, b) {
     render();
   }
 }
+
 async function settingsActions(a) {
   if (a === "sign-out") {
     await sb.auth.signOut();
@@ -2946,9 +2815,10 @@ async function settingsActions(a) {
     render();
   }
 }
+
 function filterActions(a) {
   if (a === "more-f") {
-    moreF = !moreF;
+    state.moreF = !state.moreF;
     render();
   }
   if (a === "clear-f") {
@@ -2968,6 +2838,7 @@ function filterActions(a) {
     render();
   }
 }
+
 function detailActions(a, b) {
   if (a === "back") {
     detailId = null;
@@ -2988,12 +2859,14 @@ function detailActions(a, b) {
     if (t) loadChart(t);
   }
 }
+
 function journalActions(a) {
   if (a === "jmore") {
     jPage += 10;
     render();
   }
 }
+
 function calendarActions(a) {
   if (a === "add-day") openTrade(null, selDay);
   if (a === "prev" || a === "next") {
@@ -3017,10 +2890,11 @@ function calendarActions(a) {
     render();
   }
 }
+
 function tradesListActions(a) {
   if (a === "add") openTrade();
   if (a === "hide-samples") {
-    hideSamples = true;
+    state.hideSamples = true;
     ls.set("tl-hide-samples", true);
     render();
   }
@@ -3029,7 +2903,9 @@ function tradesListActions(a) {
     render();
   }
 }
+
 let delArm = 0;
+
 async function tradeFormActions(a, b) {
   if (a === "close") closeModal();
   if (a === "rm-img" && editing) {
@@ -3084,6 +2960,7 @@ async function tradeFormActions(a, b) {
     toast(`Deleted ${t.symbol} trade`, () => put(t));
   }
 }
+
 async function importActions(a, b) {
   if (a === "paste") {
     const v = $("#paste").value;
@@ -3119,7 +2996,9 @@ async function importActions(a, b) {
     }
   }
 }
+
 let wipeArm = 0;
+
 async function yourDataActions(a, b) {
   if (a === "export") {
     const blob = new Blob([toCSV()], { type: "text/csv" }),
@@ -3143,15 +3022,16 @@ async function yourDataActions(a, b) {
   if (a === "wipe") {
     if (Date.now() - wipeArm > 4000) {
       wipeArm = Date.now();
-      b.textContent = `Tap again to delete ${trades.length} trades`;
+      b.textContent = `Tap again to delete ${state.trades.length} trades`;
       return;
     }
-    const keep = trades.slice();
+    const keep = state.trades.slice();
     b.disabled = true;
     await bulkDel(keep.map((t) => t.id));
     toast("All trades deleted", () => bulkPut(keep));
   }
 }
+
 function onClick(e) {
   if (lightboxClick(e)) return;
   if (openTradeClick(e)) return;
@@ -3176,7 +3056,6 @@ function onClick(e) {
   yourDataActions(a, b);
 }
 
-/* ---------- events: keyboard ---------- */
 function onKeydown(e) {
   if (e.key === "Escape" && $("#lb").classList.contains("open")) {
     $("#lb").classList.remove("open");
@@ -3186,7 +3065,6 @@ function onKeydown(e) {
   if (e.key === "Enter" && e.target.matches("[data-id],[data-open]")) e.target.click();
 }
 
-/* ---------- start the app ---------- */
 function startApp() {
   window.addEventListener("hashchange", onRoute);
   document.addEventListener("submit", handleForms);
@@ -3210,4 +3088,5 @@ function startApp() {
   onRoute();
   setTimeout(connect, 0);
 }
+
 startApp();
