@@ -23,6 +23,10 @@ export const state = {
   // used mostly by app.js
   detailId: null,
   chartErr: "",
+  // used mostly by components/trade-form.js
+  editing: null,
+  // used mostly by components/toast.js
+  undoFn: null,
   // used mostly by data/ai-coach.js
   coachMsgs: [],
   coachBusy: false,

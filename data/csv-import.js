@@ -1,6 +1,7 @@
 // Turn a broker's CSV file into Tapeline trades (matches buys and sells into round trips).
 
-import { render, toast } from "../app.js";
+import { render } from "../app.js";
+import { toast } from "../components/toast.js";
 import { num, parseCSV, parseDT, sideOf } from "./csv-parse.js";
 import { state } from "./state.js";
 import { key, newId, pnlOf } from "../utils/trade-math.js";

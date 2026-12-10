@@ -1,6 +1,24 @@
 // Tapeline starts here. This file connects clicks, typing and forms to the right screen,
 // then shows the first screen and connects to sync.
 
+import { divBars, vbarChart } from "./components/bar-charts.js";
+import { charts, mount } from "./components/chart-mount.js";
+import { cmpTable } from "./components/compare-table.js";
+import { dayChart } from "./components/daily-chart.js";
+import { eqChart } from "./components/equity-chart.js";
+import {
+  filterActions,
+  filtersHTML,
+  onFilterChange,
+  onFilterInput,
+  onHoldFilterInput,
+} from "./components/filter-bar.js";
+import { miniDay } from "./components/mini-day-chart.js";
+import { bt, figs, head, noteBox, sampleBar } from "./components/page-parts.js";
+import { candleChart, runChart } from "./components/price-charts.js";
+import { lightboxClick, onScreenshotPick, thumbsHTML } from "./components/screenshots-ui.js";
+import { toast } from "./components/toast.js";
+import { closeModal, live, openTrade, tradeFormActions } from "./components/trade-form.js";
 import { AI_MODELS, askCoach } from "./data/ai-coach.js";
 import { loadTokens, revokeToken, sha256 } from "./data/api-tokens.js";
 import { CFG, cloud, connect } from "./data/connection.js";
@@ -9,129 +27,16 @@ import { FIELDS, IMP, buildImport, guessMap, loadCSV } from "./data/csv-import.j
 import { putJournal } from "./data/journal-store.js";
 import { ls } from "./data/local-storage.js";
 import { chartCache, loadChart } from "./data/price-history.js";
-import { canUpload, deleteImage, imgURL, resolveImgs, uploadImage } from "./data/screenshots.js";
+import { resolveImgs } from "./data/screenshots.js";
 import { state } from "./data/state.js";
 import { addSuggestion, setSuggestion } from "./data/suggestions-store.js";
-import { bulkDel, bulkPut, del, put } from "./data/trades-store.js";
+import { bulkDel, bulkPut } from "./data/trades-store.js";
 import { fdate, fmtHold, holdOf, pad, pd, ymd } from "./utils/dates.js";
 import { $, esc } from "./utils/dom.js";
-import {
-  F,
-  RANGES,
-  accounts,
-  acctOf,
-  advCount,
-  all,
-  inDates,
-  match,
-  showingSamples,
-  view,
-} from "./utils/filters.js";
+import { F, RANGES, accounts, acctOf, all, inDates, match, view } from "./utils/filters.js";
 import { cls, compact, money, px } from "./utils/money.js";
 import { buckets, groupBy, nice, stats } from "./utils/stats.js";
-import { TYPES, newId, pnlOf, rOf } from "./utils/trade-math.js";
-
-const charts = new Map();
-
-const chartRO = new ResizeObserver((es) =>
-  es.forEach((e) => {
-    const f = charts.get(e.target);
-    f && f(e.target);
-  }),
-);
-
-function mount() {
-  chartRO.disconnect();
-  document.querySelectorAll("svg[data-chart]").forEach((s) => {
-    if (charts.has(s)) chartRO.observe(s);
-  });
-}
-
-function eqChart(list) {
-  return (s) => {
-    const W = s.clientWidth,
-      H = s.clientHeight;
-    if (!W || !H) return;
-    const pts = [0];
-    let c = 0;
-    list.forEach((t) => pts.push((c += t.pnl)));
-    const m = { l: 6, r: W < 520 ? 14 : 20, t: 14, b: 26 };
-    const tk = nice(Math.min(0, ...pts), Math.max(0, ...pts), 4),
-      y0 = tk[0],
-      y1 = tk[tk.length - 1];
-    const X = (i) => m.l + ((W - m.l - m.r) * i) / Math.max(1, pts.length - 1),
-      Y = (v) => m.t + (H - m.t - m.b) * (1 - (v - y0) / (y1 - y0));
-    const line = pts
-      .map((v, i) => (i ? "L" : "M") + X(i).toFixed(1) + "," + Y(v).toFixed(1))
-      .join("");
-    const area = line + `L${X(pts.length - 1).toFixed(1)},${Y(0)}L${X(0)},${Y(0)}Z`;
-    let len = 0;
-    for (let i = 1; i < pts.length; i++)
-      len += Math.hypot(X(i) - X(i - 1), Y(pts[i]) - Y(pts[i - 1]));
-    const grid = tk
-      .map(
-        (v) =>
-          `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)" ${v === 0 ? 'stroke-dasharray="4 4" style="stroke:var(--mute)"' : ""}/><text x="${m.l}" y="${Y(v) - 5}">${esc(compact(v).replace("+", ""))}</text>`,
-      )
-      .join("");
-    const d0 = list[0],
-      d1 = list[list.length - 1];
-    const xl = list.length
-      ? `<text x="${m.l}" y="${H - 6}">${esc(fdate(d0.date))}</text><text x="${W - m.r}" y="${H - 6}" text-anchor="end">${esc(fdate(d1.date))}</text>`
-      : "";
-    const ex = X(pts.length - 1),
-      ey = Y(pts[pts.length - 1]);
-    s.innerHTML = `<defs><clipPath id="cu"><rect x="0" y="0" width="${W}" height="${Y(0)}"/></clipPath><clipPath id="cd"><rect x="0" y="${Y(0)}" width="${W}" height="${H}"/></clipPath></defs>${grid}
-  <path d="${area}" fill="var(--up)" opacity=".16" clip-path="url(#cu)"/><path d="${area}" fill="var(--dn)" opacity=".16" clip-path="url(#cd)"/>
-  <path class="eq-line" d="${line}" fill="none" stroke="var(--ink)" stroke-width="2.2" stroke-linejoin="round" style="--len:${len.toFixed(0)}"/>
-  <circle cx="${ex}" cy="${ey}" r="4.5" fill="var(--ink)"/>${xl}`;
-  };
-}
-
-function dayChart(days) {
-  return (s) => {
-    const W = s.clientWidth,
-      H = s.clientHeight;
-    if (!W || !H) return;
-    const vals = days.map((d) => d.net),
-      m = { l: 6, r: 6, t: 14, b: 26 };
-    const tk = nice(Math.min(0, ...vals), Math.max(0, ...vals), 3),
-      y0 = tk[0],
-      y1 = tk[tk.length - 1];
-    const Y = (v) => m.t + (H - m.t - m.b) * (1 - (v - y0) / (y1 - y0)),
-      bw = (W - m.l - m.r) / Math.max(1, days.length);
-    const grid = tk
-      .map(
-        (v) => `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/>`,
-      )
-      .join("");
-    const bars = days
-      .map(
-        (d, i) =>
-          `<rect x="${(m.l + i * bw + bw * 0.15).toFixed(1)}" width="${Math.max(1, bw * 0.7).toFixed(1)}" y="${Math.min(Y(0), Y(d.net)).toFixed(1)}" height="${Math.max(1, Math.abs(Y(d.net) - Y(0))).toFixed(1)}" rx="2" fill="${d.net >= 0 ? "var(--up)" : "var(--dn)"}"><title>${esc(fdate(d.k))}: ${esc(money(d.net, 1))}</title></rect>`,
-      )
-      .join("");
-    const lab = tk
-      .map((v) => `<text x="${m.l}" y="${Y(v) - 5}">${esc(compact(v).replace("+", ""))}</text>`)
-      .join("");
-    const xl = days.length
-      ? `<text x="${m.l}" y="${H - 6}">${esc(fdate(days[0].k))}</text><text x="${W - m.r}" y="${H - 6}" text-anchor="end">${esc(fdate(days[days.length - 1].k))}</text>`
-      : "";
-    s.innerHTML =
-      grid +
-      `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--mute)"/>` +
-      bars +
-      lab +
-      xl;
-  };
-}
-
-const divBars = (rows, fmtK) => {
-  const mx = Math.max(1, ...rows.map((r) => Math.abs(r.net)));
-  return rows.length
-    ? `<div class="rows">${rows.map((r) => `<div class="rw"><span>${esc(fmtK ? fmtK(r.k) : r.k)}</span><span class="trk"><b style="${r.net >= 0 ? "left:50%" : "right:50%"};width:${((Math.abs(r.net) / mx) * 50).toFixed(1)}%;background:var(--${r.net >= 0 ? "up" : "dn"})"></b></span><span class="num ${cls(r.net)}">${esc(money(r.net, 1))}</span></div>`).join("")}</div>`
-    : '<p class="note">No trades in this view.</p>';
-};
+import { TYPES, rOf } from "./utils/trade-math.js";
 
 let route = "dashboard";
 
@@ -148,50 +53,6 @@ let jPage = 10;
 let repTab = "overview";
 
 const CMP = { a: "side:Long", b: "side:Short" };
-
-const head = (t, sub) =>
-  `<div class="phead"><h1>${esc(t)}</h1><span class="note">${sub}</span></div>`;
-
-const noteBox = (d) =>
-  `<div class="fld" style="margin-top:10px"><label for="note-${d}">Journal for this day</label><textarea class="jnote" id="note-${d}" data-date="${d}" style="min-height:110px" placeholder="Market conditions, your mood and focus, what went well, what to fix tomorrow">${esc(state.journal[d] || "")}</textarea><p class="note" id="ns-${d}" style="margin:4px 0 0">${state.journal[d] ? "Saved" : "Saves as you type"}</p></div>`;
-
-function filtersHTML() {
-  return `<div class="filters">
-<select id="fRange" aria-label="Date range">${RANGES.map(([v, l]) => `<option value="${v}"${F.range === v ? " selected" : ""}>${l}</option>`).join("")}</select>
-<input id="fQ" type="search" placeholder="Search symbol, tag or note" value="${esc(F.q)}" aria-label="Search">
-<select id="fSide" aria-label="Side"><option value="">Long and short</option><option${F.side === "Long" ? " selected" : ""}>Long</option><option${F.side === "Short" ? " selected" : ""}>Short</option></select>
-${
-  accounts().length > 1
-    ? `<select id="fAcct" aria-label="Account"><option value="">All accounts</option>${accounts()
-        .map((a) => `<option${F.acct === a ? " selected" : ""}>${esc(a)}</option>`)
-        .join("")}</select>`
-    : ""
-}
-<select id="fRes" aria-label="Result"><option value="">Wins and losses</option><option value="win"${F.res === "win" ? " selected" : ""}>Winners</option><option value="loss"${F.res === "loss" ? " selected" : ""}>Losers</option></select>
-<button class="btn" type="button" data-act="more-f" aria-expanded="${state.moreF}">More filters${advCount() ? ` (${advCount()})` : ""}</button>
-</div>${
-    state.moreF
-      ? `<div class="fpanel">
-<div><label for="fFrom">From</label><input id="fFrom" type="date" value="${esc(F.from)}"></div>
-<div><label for="fTo">To</label><input id="fTo" type="date" value="${esc(F.to)}"></div>
-<div><label for="fTag">Tag</label><select id="fTag"><option value="">Any tag</option>${[
-          ...new Set(all().flatMap((t) => t.tags || [])),
-        ]
-          .sort()
-          .map((g) => `<option${F.tag === g ? " selected" : ""}>${esc(g)}</option>`)
-          .join("")}</select></div>
-<div><label for="fType">Instrument</label><select id="fType"><option value="">Any instrument</option>${TYPES.map((x) => `<option${F.type === x ? " selected" : ""}>${x}</option>`).join("")}</select></div>
-<div><label for="fHmin">Held at least (min)</label><input id="fHmin" type="number" min="0" inputmode="numeric" value="${esc(F.hmin)}"></div>
-<div><label for="fHmax">Held at most (min)</label><input id="fHmax" type="number" min="0" inputmode="numeric" value="${esc(F.hmax)}"></div>
-<div style="align-self:end"><button class="btn" type="button" data-act="clear-f">Clear all filters</button></div></div>`
-      : ""
-  }`;
-}
-
-const sampleBar = () =>
-  showingSamples()
-    ? `<div class="sample"><span>You're looking at sample trades. Add or import your own and they disappear.</span><span><button type="button" data-act="hide-samples">Hide samples</button></span></div>`
-    : "";
 
 function dashboard() {
   const list = view(),
@@ -329,65 +190,6 @@ ${noteBox(selDay)}</div>`
 }`
   );
 }
-
-const MROWS = [
-  ["Trades", (S) => String(S.n)],
-  ["Net P&L", (S) => money(S.net, 1), (S) => S.net],
-  ["Win rate", (S) => (S.n ? Math.round(S.wr * 100) + "%" : "–")],
-  ["Average trade", (S) => (S.n ? money(S.exp, 1) : "–"), (S) => S.exp],
-  ["Profit factor", (S) => (S.n ? (S.pf === Infinity ? "∞" : S.pf.toFixed(2)) : "–")],
-  ["Average win", (S) => (S.wins ? money(S.aw) : "–")],
-  ["Average loss", (S) => (S.losses ? money(S.al) : "–")],
-];
-
-function cmpTable(title, a, b, la, lb, extra) {
-  const A = stats(a),
-    B = stats(b);
-  const rows = (extra || []).concat(MROWS);
-  return `<div class="card"><h3>${esc(title)}</h3><div class="scroll"><table><thead><tr><th></th><th class="num">${esc(la)}</th><th class="num">${esc(lb)}</th></tr></thead><tbody>${rows.map(([l, f, c]) => `<tr><td>${esc(l)}</td><td class="num ${c ? cls(c(A)) : ""}">${esc(f(A, a))}</td><td class="num ${c ? cls(c(B)) : ""}">${esc(f(B, b))}</td></tr>`).join("")}</tbody></table></div></div>`;
-}
-
-function vbarChart(rows, val, fmt, colorFn) {
-  return (s) => {
-    const W = s.clientWidth,
-      H = s.clientHeight;
-    if (!W || !H) return;
-    const vals = rows.map(val),
-      m = { l: 6, r: 6, t: 14, b: 26 };
-    const tk = nice(Math.min(0, ...vals), Math.max(0, ...vals), 3),
-      y0 = tk[0],
-      y1 = tk[tk.length - 1];
-    const Y = (v) => m.t + (H - m.t - m.b) * (1 - (v - y0) / (y1 - y0)),
-      bw = (W - m.l - m.r) / Math.max(1, rows.length);
-    s.innerHTML =
-      tk
-        .map(
-          (v) =>
-            `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/>`,
-        )
-        .join("") +
-      rows
-        .map((r, i) => {
-          const v = vals[i];
-          return `<rect x="${(m.l + i * bw + bw * 0.15).toFixed(1)}" width="${Math.max(1, bw * 0.7).toFixed(1)}" y="${Math.min(Y(0), Y(v)).toFixed(1)}" height="${Math.max(1, Math.abs(Y(v) - Y(0))).toFixed(1)}" rx="2" fill="${colorFn(r, v)}"><title>${esc(fdate(r.k))}: ${esc(fmt(v))}</title></rect>`;
-        })
-        .join("") +
-      tk.map((v) => `<text x="${m.l}" y="${Y(v) - 5}">${esc(fmt(v))}</text>`).join("") +
-      (rows.length
-        ? `<text x="${m.l}" y="${H - 6}">${esc(fdate(rows[0].k))}</text><text x="${W - m.r}" y="${H - 6}" text-anchor="end">${esc(fdate(rows[rows.length - 1].k))}</text>`
-        : "");
-  };
-}
-
-const bt = (rows, label) => {
-  const mx = Math.max(1, ...rows.map((r) => r.n));
-  return rows.length
-    ? `<div class="scroll"><table><thead><tr><th>${label}</th><th class="num">Trades</th><th style="width:26%"></th><th class="num">Win %</th><th class="num">Net</th></tr></thead><tbody>${rows.map((r) => `<tr><td style="white-space:nowrap">${esc(r.k)}</td><td class="num">${r.n}</td><td><span class="cbar" style="width:${((r.n / mx) * 100).toFixed(0)}%;background:var(--${r.net >= 0 ? "up" : "dn"})"></span></td><td class="num">${r.n ? Math.round((r.w / r.n) * 100) + "%" : "–"}</td><td class="num ${cls(r.net)}">${esc(money(r.net, 1))}</td></tr>`).join("")}</tbody></table></div>`
-    : '<p class="note">No trades in this view.</p>';
-};
-
-const figs = (items) =>
-  `<div class="figs">${items.map(([l, v, c]) => `<div><span>${esc(l)}</span><b class="${c == null ? "" : cls(c)}">${esc(v)}</b></div>`).join("")}</div>`;
 
 const RTABS = [
   ["overview", "Overview"],
@@ -855,26 +657,6 @@ function exitsReport(list, days, S, later) {
   return body;
 }
 
-function miniDay(ts) {
-  return (s) => {
-    const W = s.clientWidth,
-      H = s.clientHeight;
-    if (!W || !H) return;
-    const o = ts
-      .slice()
-      .sort((a, b) => (a.exitTime || a.time || "").localeCompare(b.exitTime || b.time || ""));
-    const pts = [0];
-    let c = 0;
-    o.forEach((t) => pts.push((c += t.pnl)));
-    const lo = Math.min(0, ...pts),
-      hi = Math.max(0, ...pts),
-      rg = hi - lo || 1;
-    const X = (i) => 6 + ((W - 12) * i) / Math.max(1, pts.length - 1),
-      Y = (v) => 8 + (H - 16) * (1 - (v - lo) / rg);
-    s.innerHTML = `<line x1="0" x2="${W}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--mute)" stroke-dasharray="3 3"/><path d="${pts.map((v, i) => (i ? "L" : "M") + X(i).toFixed(1) + "," + Y(v).toFixed(1)).join("")}" fill="none" stroke="var(--${c >= 0 ? "up" : "dn"})" stroke-width="2.4" stroke-linejoin="round"/>${pts.map((v, i) => (i ? `<circle cx="${X(i)}" cy="${Y(v)}" r="3" fill="var(--${o[i - 1].pnl >= 0 ? "up" : "dn"})"/>` : "")).join("")}`;
-  };
-}
-
 function journalView() {
   const list = view(),
     today = ymd(new Date());
@@ -975,119 +757,6 @@ function detailView() {
 <div class="card" style="margin-top:20px"><h3>Executions</h3><div class="scroll"><table class="stack"><thead><tr><th>Date</th><th>Time</th><th>Action</th><th class="num">Quantity</th><th class="num">Price</th></tr></thead><tbody>${fills.map((f) => `<tr><td data-l="Date">${esc(fdate(f.d))}</td><td data-l="Time">${esc(f.t || "")}</td><td data-l="Action">${f.s === "B" ? "Buy" : "Sell"}</td><td data-l="Quantity" class="num">${esc(px(f.q))}</td><td data-l="Price" class="num">${esc(px(f.p))}</td></tr>`).join("")}</tbody></table></div>${t.fills && t.fills.length ? "" : '<p class="note" style="margin:8px 0 0">Entered by hand, so the entry and exit are shown as single fills.</p>'}</div>`;
 }
 
-function candleChart(t, cc) {
-  return (s) => {
-    const W = s.clientWidth,
-      H = s.clientHeight;
-    if (!W || !H) return;
-    const B = cc.bars,
-      n = B.length,
-      m = { l: 6, r: W < 520 ? 50 : 64, t: 14, b: 26 };
-    const lo = Math.min(...B.map((b) => b.l), +t.entry, +t.exit),
-      hi = Math.max(...B.map((b) => b.h), +t.entry, +t.exit),
-      tk = nice(lo, hi, 4).filter((v) => v >= lo - (hi - lo) * 0.2 && v <= hi + (hi - lo) * 0.2),
-      pad2 = (hi - lo) * 0.06 || 1,
-      y0 = lo - pad2,
-      y1 = hi + pad2;
-    const bw = (W - m.l - m.r) / n,
-      X = (i) => m.l + (i + 0.5) * bw,
-      Y = (v) => m.t + (H - m.t - m.b) * (1 - (v - y0) / (y1 - y0));
-    const idxOf = (d, tm) => {
-      if (cc.kind === "intraday") {
-        let j = 0;
-        B.forEach((b, i) => {
-          if (tm && b.k <= tm) j = i;
-        });
-        return j;
-      }
-      let j = B.findIndex((b) => b.k >= d);
-      return j < 0 ? n - 1 : j;
-    };
-    const fills =
-      t.fills && t.fills.length
-        ? t.fills
-        : [
-            { d: t.date, t: t.time, s: t.side === "Short" ? "S" : "B", p: t.entry },
-            {
-              d: t.exitDate || t.date,
-              t: t.exitTime,
-              s: t.side === "Short" ? "B" : "S",
-              p: t.exit,
-            },
-          ];
-    const cnd = B.map((b, i) => {
-      const up = b.c >= b.o,
-        col = up ? "var(--up)" : "var(--dn)";
-      return `<line x1="${X(i)}" x2="${X(i)}" y1="${Y(b.h)}" y2="${Y(b.l)}" stroke="${col}"/><rect x="${(X(i) - Math.max(1, bw * 0.32)).toFixed(1)}" width="${Math.max(1.5, bw * 0.64).toFixed(1)}" y="${Math.min(Y(b.o), Y(b.c)).toFixed(1)}" height="${Math.max(1, Math.abs(Y(b.o) - Y(b.c))).toFixed(1)}" fill="${col}"/>`;
-    }).join("");
-    const mk = fills
-      .map((f) => {
-        const x = X(idxOf(f.d, f.t)),
-          y = Y(+f.p),
-          buy = f.s === "B";
-        return buy
-          ? `<path d="M${x},${y + 4}l7,12h-14z" fill="var(--up)" stroke="var(--bg)" stroke-width="1.5"><title>Buy ${esc(px(f.q))} at ${esc(px(f.p))}</title></path>`
-          : `<path d="M${x},${y - 4}l7,-12h-14z" fill="var(--dn)" stroke="var(--bg)" stroke-width="1.5"><title>Sell ${esc(px(f.q))} at ${esc(px(f.p))}</title></path>`;
-      })
-      .join("");
-    const lines = [
-      [t.entry, "Entry"],
-      [t.exit, "Exit"],
-    ]
-      .map(
-        ([v, l]) =>
-          `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(+v)}" y2="${Y(+v)}" stroke="var(--ink)" stroke-dasharray="4 4" opacity=".55"/><text x="${W - m.r + 6}" y="${Y(+v) + 4}" style="fill:var(--ink)">${l}</text>`,
-      )
-      .join("");
-    const lbl = (k) => (cc.kind === "intraday" ? k : fdate(k));
-    s.innerHTML =
-      tk
-        .map(
-          (v) =>
-            `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="var(--line)"/><text x="${m.l}" y="${Y(v) - 5}">${esc(px(v))}</text>`,
-        )
-        .join("") +
-      cnd +
-      lines +
-      mk +
-      `<text x="${m.l}" y="${H - 6}">${esc(lbl(B[0].k))}</text><text x="${W - m.r}" y="${H - 6}" text-anchor="end">${esc(lbl(B[n - 1].k))}</text>`;
-  };
-}
-
-function runChart(t, cc) {
-  return (s) => {
-    const W = s.clientWidth,
-      H = s.clientHeight;
-    if (!W || !H) return;
-    const dir = t.side === "Short" ? -1 : 1,
-      mult = (+t.mult || 1) * +t.qty;
-    const f5 = (x) => (x ? x.slice(0, 4) + (+x[4] < 5 ? "0" : "5") : "");
-    const st = f5(t.time);
-    const B = cc.bars.filter((b) => (!st || b.k >= st) && (!t.exitTime || b.k <= t.exitTime));
-    if (B.length < 2) {
-      s.innerHTML = `<text x="8" y="20">Not enough bars inside the trade to draw running P&amp;L.</text>`;
-      return;
-    }
-    const v = B.map((b) => (b.c - t.entry) * dir * mult),
-      m = { l: 6, r: 10, t: 14, b: 26 },
-      tk = nice(Math.min(0, ...v), Math.max(0, ...v), 3),
-      y0 = tk[0],
-      y1 = tk[tk.length - 1];
-    const X = (i) => m.l + ((W - m.l - m.r) * i) / (B.length - 1),
-      Y = (x) => m.t + (H - m.t - m.b) * (1 - (x - y0) / (y1 - y0)),
-      path = v.map((x, i) => (i ? "L" : "M") + X(i).toFixed(1) + "," + Y(x).toFixed(1)).join("");
-    s.innerHTML =
-      `<defs><clipPath id="ru"><rect x="0" y="0" width="${W}" height="${Y(0)}"/></clipPath><clipPath id="rd"><rect x="0" y="${Y(0)}" width="${W}" height="${H}"/></clipPath></defs>` +
-      tk
-        .map(
-          (x) =>
-            `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(x)}" y2="${Y(x)}" stroke="var(--line)"/><text x="${m.l}" y="${Y(x) - 5}">${esc(compact(x).replace("+", ""))}</text>`,
-        )
-        .join("") +
-      `<path d="${path}L${X(B.length - 1)},${Y(0)}L${X(0)},${Y(0)}Z" fill="var(--up)" opacity=".18" clip-path="url(#ru)"/><path d="${path}L${X(B.length - 1)},${Y(0)}L${X(0)},${Y(0)}Z" fill="var(--dn)" opacity=".18" clip-path="url(#rd)"/><path d="${path}" fill="none" stroke="var(--ink)" stroke-width="2"/><text x="${m.l}" y="${H - 6}">${esc(B[0].k)}</text><text x="${W - m.r}" y="${H - 6}" text-anchor="end">${esc(B[B.length - 1].k)}</text>`;
-  };
-}
-
 function importView() {
   let body = "";
   if (IMP.rows) {
@@ -1130,198 +799,6 @@ ${
 <div class="acts" style="margin-top:8px"><button class="btn" data-act="export" type="button"${state.trades.length ? "" : " disabled"}>Download CSV</button><button class="btn" data-act="copy" type="button"${state.trades.length ? "" : " disabled"}>Copy CSV</button></div>
 <div class="fld" style="margin-top:16px"><label for="cur">Currency</label><select id="cur">${["USD", "EUR", "GBP", "CAD", "AUD", "JPY", "INR", "CHF", "SGD", "HKD"].map((c) => `<option${c === state.currency ? " selected" : ""}>${c}</option>`).join("")}</select></div>
 <div class="acts"><button class="btn danger" data-act="wipe" type="button"${state.trades.length ? "" : " disabled"}>Delete all trades</button></div></div></div>${body}${settingsHTML()}`;
-}
-
-let editing = null;
-
-function openTrade(t, presetDay) {
-  const isNew = !t;
-  const s = t && t.sample;
-  editing = t
-    ? { ...t }
-    : {
-        id: newId(),
-        date: presetDay || ymd(new Date()),
-        time: "",
-        exitTime: "",
-        account: ls.get("tl-acct", "Main"),
-        symbol: "",
-        type: "Stock",
-        side: "Long",
-        qty: "",
-        entry: "",
-        exit: "",
-        stop: "",
-        high: "",
-        low: "",
-        fees: "",
-        mult: 1,
-        tags: [],
-        notes: "",
-        images: [],
-      };
-  editing.images = [...(editing.images || [])];
-  editing._rm = [];
-  const e = editing,
-    ro = s ? " disabled" : "";
-  $("#sheet").innerHTML =
-    `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px"><h2 id="mTitle" style="margin:0">${isNew ? "New trade" : s ? "Sample trade" : "Edit trade"}</h2><button class="btn" data-act="close" type="button" aria-label="Close">Close</button></div>
-<div class="live"><span class="note" id="lvMeta"></span><span class="fig-n" id="lvPnl"></span></div>
-${s ? '<p class="sample" style="margin-top:0">This is a sample. Add your own trade to start your journal.</p>' : ""}
-${e.pnlFixed ? '<p class="note">P&amp;L was calculated from your imported fills. Editing prices will recalculate it.</p>' : ""}
-<form class="form" id="tf" autocomplete="off">
-<div class="fld"><label for="f-date">Date</label><input id="f-date" type="date" required value="${esc(e.date)}"${ro}></div>
-<div class="fld"><label for="f-time">Entry time</label><input id="f-time" type="time" value="${esc(e.time)}"${ro}></div>
-<div class="fld"><label for="f-exitTime">Exit time</label><input id="f-exitTime" type="time" value="${esc(e.exitTime || "")}"${ro}></div>
-<div class="fld"><label for="f-symbol">Symbol</label><input id="f-symbol" required value="${esc(e.symbol)}" placeholder="AAPL" style="text-transform:uppercase"${ro}></div>
-<div class="fld"><label for="f-type">Instrument</label><select id="f-type"${ro}>${TYPES.map((x) => `<option${e.type === x ? " selected" : ""}>${x}</option>`).join("")}</select></div>
-<div class="fld"><label for="f-side">Side</label><select id="f-side"${ro}><option${e.side === "Long" ? " selected" : ""}>Long</option><option${e.side === "Short" ? " selected" : ""}>Short</option></select></div>
-<div class="fld"><label for="f-qty">Quantity</label><input id="f-qty" type="number" step="any" min="0" required inputmode="decimal" value="${esc(e.qty)}"${ro}></div>
-<div class="fld"><label for="f-entry">Entry price</label><input id="f-entry" type="number" step="any" required inputmode="decimal" value="${esc(e.entry)}"${ro}></div>
-<div class="fld"><label for="f-exit">Exit price</label><input id="f-exit" type="number" step="any" required inputmode="decimal" value="${esc(e.exit)}"${ro}></div>
-<div class="fld"><label for="f-stop">Stop (for R)</label><input id="f-stop" type="number" step="any" inputmode="decimal" value="${esc(e.stop || "")}"${ro}></div>
-<div class="fld"><label for="f-fees">Fees</label><input id="f-fees" type="number" step="any" min="0" inputmode="decimal" value="${esc(e.fees)}"${ro}></div>
-<div class="fld"><label for="f-mult">Multiplier</label><input id="f-mult" type="number" step="any" min="0" inputmode="decimal" value="${esc(e.mult || 1)}"${ro}></div>
-<div class="fld"><label for="f-high">Highest price in trade</label><input id="f-high" type="number" step="any" inputmode="decimal" value="${esc(e.high ?? "")}"${ro}></div>
-<div class="fld"><label for="f-low">Lowest price in trade</label><input id="f-low" type="number" step="any" inputmode="decimal" value="${esc(e.low ?? "")}"${ro}></div>
-<div class="fld"><label for="f-account">Account</label><input id="f-account" value="${esc(acctOf(e))}" list="acctlist2"${ro}><datalist id="acctlist2">${accounts()
-      .map((a) => `<option value="${esc(a)}">`)
-      .join("")}</datalist></div>
-<div class="fld w6"><label for="f-tags">Tags, separated by commas</label><input id="f-tags" value="${esc((e.tags || []).join(", "))}" placeholder="Breakout, A+ setup, Chased" list="taglist"${ro}><datalist id="taglist">${[...new Set(all().flatMap((t) => t.tags || []))].map((g) => `<option value="${esc(g)}">`).join("")}</datalist></div>
-<div class="fld w6"><label for="f-notes">Notes</label><textarea id="f-notes" placeholder="Why you took it, how you managed it, what you'd do differently"${ro}>${esc(e.notes || "")}</textarea></div>
-<div class="fld w6"><label>Screenshots</label><div id="thumbs">${thumbsHTML(e, s)}</div></div>
-</form>
-<div class="acts">${s ? "" : `<button class="btn pri" data-act="save" type="button">Save trade</button>`}${!isNew && !s ? '<button class="btn" data-act="dup" type="button">Duplicate</button><span class="sp"></span><button class="btn danger" data-act="delete" type="button">Delete</button>' : ""}</div>`;
-  $("#modal").classList.add("open");
-  live();
-  resolveImgs();
-  setTimeout(() => {
-    const f = $("#f-symbol");
-    if (isNew && f && matchMedia("(min-width:761px)").matches) f.focus();
-  }, 30);
-}
-
-function thumbsHTML(e, ro) {
-  const imgs = (e.images || [])
-    .map(
-      (id) =>
-        `<span class="th"><img data-img="${esc(id)}" alt="Trade screenshot" data-lb="${esc(id)}">${ro ? "" : `<button type="button" data-act="rm-img" data-img="${esc(id)}" aria-label="Remove screenshot">×</button>`}</span>`,
-    )
-    .join("");
-  const add = ro
-    ? ""
-    : canUpload()
-      ? `<label class="btn" for="f-img">+ Add screenshot</label><input id="f-img" type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>`
-      : '<p class="note" style="margin:0">Sign in to sync (Import and settings) to add screenshots.</p>';
-  return (
-    (imgs ? `<div class="thumbs">${imgs}</div>` : "") +
-    add +
-    (ro && !imgs ? '<p class="note" style="margin:0">None.</p>' : "")
-  );
-}
-
-async function addImages(files) {
-  for (const f of files) {
-    if (f.size > 20 * 1024 * 1024) {
-      toast("That image is over 20 MB");
-      continue;
-    }
-    const st = $("#thumbs");
-    if (st) st.insertAdjacentHTML("beforeend", '<p class="note" id="upl">Uploading…</p>');
-    try {
-      const path = await uploadImage(f);
-      if (editing) {
-        editing.images.push(path);
-      }
-    } catch (err) {
-      toast(
-        err && err.code === "quota_or_state"
-          ? "Screenshot storage is full"
-          : err && err.code === "unsupported_type"
-            ? "Use a PNG, JPEG, GIF or WebP image"
-            : "Upload failed. Try again.",
-      );
-    }
-    if (editing && $("#thumbs")) {
-      $("#thumbs").innerHTML = thumbsHTML(editing, false);
-      resolveImgs();
-    }
-  }
-}
-
-function readForm() {
-  const v = (id) => $("#f-" + id).value;
-  const e = {
-    ...editing,
-    date: v("date"),
-    time: v("time"),
-    exitTime: v("exitTime"),
-    symbol: v("symbol").trim().toUpperCase(),
-    type: v("type"),
-    side: v("side"),
-    qty: +v("qty"),
-    entry: +v("entry"),
-    exit: +v("exit"),
-    stop: v("stop") === "" ? "" : +v("stop"),
-    fees: +v("fees") || 0,
-    mult: +v("mult") || 1,
-    tags: v("tags")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean),
-    notes: v("notes"),
-    account: v("account").trim() || "Main",
-    high: v("high") === "" ? "" : +v("high"),
-    low: v("low") === "" ? "" : +v("low"),
-  };
-  if (
-    editing.pnlFixed &&
-    (e.entry !== +editing.entry ||
-      e.exit !== +editing.exit ||
-      e.qty !== +editing.qty ||
-      e.side !== editing.side ||
-      e.mult !== +(editing.mult || 1) ||
-      e.fees !== +editing.fees)
-  )
-    delete e.pnlFixed;
-  return e;
-}
-
-function live() {
-  if (!$("#f-date")) return;
-  const e = readForm(),
-    ok = e.qty && $("#f-entry").value !== "" && $("#f-exit").value !== "";
-  const p = ok ? pnlOf(e) : 0;
-  e.pnl = p;
-  const r = ok ? rOf(e) : null;
-  const el = $("#lvPnl");
-  el.textContent = ok ? money(p, 1) : "–";
-  el.className = "fig-n " + cls(p);
-  const hd = holdOf(e);
-  $("#lvMeta").textContent = ok
-    ? `${e.side} ${px(e.qty)} ${e.symbol || ""}${r != null ? ` · ${r.toFixed(2)}R` : ""}${hd != null ? ` · held ${fmtHold(hd)}` : ""}${e.fees ? ` · after ${money(e.fees)} fees` : ""}`
-    : "Fill in quantity, entry and exit to see P&L";
-}
-
-function closeModal() {
-  $("#modal").classList.remove("open");
-  editing = null;
-}
-
-let undoFn = null;
-
-let toastT = 0;
-
-export function toast(msg, undo) {
-  $("#toastMsg").textContent = msg;
-  undoFn = undo || null;
-  $("#toastUndo").style.display = undo ? "" : "none";
-  $("#toast").style.display = "flex";
-  clearTimeout(toastT);
-  toastT = setTimeout(() => {
-    $("#toast").style.display = "none";
-    undoFn = null;
-  }, 6000);
 }
 
 function coachView() {
@@ -1540,20 +1017,13 @@ let qT = 0;
 let nT = 0;
 
 // Redraw the screen after a short pause, so typing stays smooth.
-function renderSoon(ms) {
+export function renderSoon(ms) {
   clearTimeout(qT);
   qT = setTimeout(render, ms);
 }
 
 function onCoachInput(t) {
   if (t.id === "coachIn") state.coachDraft = t.value;
-}
-
-function onFilterInput(t) {
-  if (t.id === "fQ") {
-    F.q = t.value;
-    renderSoon(180);
-  }
 }
 
 function onJournalNoteInput(t) {
@@ -1575,13 +1045,6 @@ function onJournalNoteInput(t) {
   }
 }
 
-function onHoldFilterInput(t) {
-  if (["fHmin", "fHmax"].includes(t.id)) {
-    F[t.id === "fHmin" ? "hmin" : "hmax"] = t.value;
-    renderSoon(400);
-  }
-}
-
 function onImportInput(t) {
   if (t.id === "i-acct") {
     IMP.account = t.value;
@@ -1600,41 +1063,6 @@ function onInput(e) {
   onJournalNoteInput(t);
   onHoldFilterInput(t);
   onImportInput(t);
-}
-
-function onFilterChange(t) {
-  if (t.id === "fRange") {
-    F.range = t.value;
-    render();
-  }
-  if (t.id === "fSide") {
-    F.side = t.value;
-    render();
-  }
-  if (t.id === "fRes") {
-    F.res = t.value;
-    render();
-  }
-  if (t.id === "fAcct") {
-    F.acct = t.value;
-    render();
-  }
-  if (t.id === "fFrom") {
-    F.from = t.value;
-    render();
-  }
-  if (t.id === "fTo") {
-    F.to = t.value;
-    render();
-  }
-  if (t.id === "fTag") {
-    F.tag = t.value;
-    render();
-  }
-  if (t.id === "fType") {
-    F.type = t.value;
-    render();
-  }
 }
 
 function onCompareChange(t) {
@@ -1668,12 +1096,6 @@ function onCurrencyChange(t) {
   }
 }
 
-function onScreenshotPick(t) {
-  if (t.id === "f-img" && t.files.length) {
-    addImages([...t.files]);
-  }
-}
-
 async function onCsvFilePick(t) {
   if (t.id === "file" && t.files[0]) {
     loadCSV(await t.files[0].text(), t.files[0].name);
@@ -1688,20 +1110,6 @@ async function onChange(e) {
   onCurrencyChange(t);
   onScreenshotPick(t);
   await onCsvFilePick(t);
-}
-
-function lightboxClick(e) {
-  const lbi = e.target.closest("[data-lb]");
-  if (lbi) {
-    $("#lbImg").src = imgURL[lbi.dataset.lb] || "";
-    $("#lb").classList.add("open");
-    return true;
-  }
-  if (e.target.closest("#lb")) {
-    $("#lb").classList.remove("open");
-    return true;
-  }
-  return false;
 }
 
 function openTradeClick(e) {
@@ -1843,29 +1251,6 @@ async function settingsActions(a) {
   }
 }
 
-function filterActions(a) {
-  if (a === "more-f") {
-    state.moreF = !state.moreF;
-    render();
-  }
-  if (a === "clear-f") {
-    Object.assign(F, {
-      range: "all",
-      q: "",
-      side: "",
-      res: "",
-      acct: "",
-      from: "",
-      to: "",
-      tag: "",
-      type: "",
-      hmin: "",
-      hmax: "",
-    });
-    render();
-  }
-}
-
 function detailActions(a, b) {
   if (a === "back") {
     state.detailId = null;
@@ -1928,63 +1313,6 @@ function tradesListActions(a) {
   if (a === "more") {
     page += 100;
     render();
-  }
-}
-
-let delArm = 0;
-
-async function tradeFormActions(a, b) {
-  if (a === "close") closeModal();
-  if (a === "rm-img" && editing) {
-    const id = b.dataset.img;
-    editing.images = editing.images.filter((x) => x !== id);
-    editing._rm.push(id);
-    $("#thumbs").innerHTML = thumbsHTML(editing, false);
-    resolveImgs();
-  }
-  if (a === "save" || a === "dup") {
-    const f = $("#tf");
-    if (!f.reportValidity()) return;
-    const t = readForm();
-    if (a === "dup") {
-      t.id = newId();
-      delete t.pnlFixed;
-    }
-    const rm = t._rm || [];
-    delete t._rm;
-    if (a === "dup") t.images = [];
-    else ls.set("tl-acct", t.account);
-    b.disabled = true;
-    try {
-      await put(t);
-      if (a !== "dup")
-        for (const id of rm) {
-          try {
-            await deleteImage(id);
-          } catch {}
-        }
-      closeModal();
-      toast(a === "dup" ? "Trade duplicated" : "Trade saved");
-    } catch (err) {
-      b.disabled = false;
-      toast(
-        err && err.code === "quota_exceeded"
-          ? "Your journal storage is full. Delete some trades to add more."
-          : "Could not save. Try again.",
-      );
-    }
-  }
-  if (a === "delete") {
-    if (Date.now() - delArm > 4000) {
-      delArm = Date.now();
-      b.textContent = "Tap again to delete";
-      return;
-    }
-    const t = { ...editing };
-    closeModal();
-    if (state.detailId === t.id) state.detailId = null;
-    await del(t.id);
-    toast(`Deleted ${t.symbol} trade`, () => put(t));
   }
 }
 
@@ -2101,7 +1429,7 @@ function startApp() {
     openTrade();
   });
   $("#toastUndo").addEventListener("click", () => {
-    undoFn && undoFn();
+    state.undoFn && state.undoFn();
     $("#toast").style.display = "none";
   });
   $("#modal").addEventListener("click", (e) => {

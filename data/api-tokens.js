@@ -1,6 +1,7 @@
 // Create, list and revoke the keys that let an AI app read your journal.
 
-import { render, toast } from "../app.js";
+import { render } from "../app.js";
+import { toast } from "../components/toast.js";
 import { cloud } from "./connection.js";
 import { state } from "./state.js";
 

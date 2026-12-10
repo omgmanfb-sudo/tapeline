@@ -1,6 +1,7 @@
 // Save AI suggestions in your inbox and mark them as read or done.
 
-import { render, toast } from "../app.js";
+import { render } from "../app.js";
+import { toast } from "../components/toast.js";
 import { cloud } from "./connection.js";
 import { ls } from "./local-storage.js";
 import { state } from "./state.js";
